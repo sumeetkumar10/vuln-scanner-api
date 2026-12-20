@@ -20,7 +20,7 @@ def build_http_client(settings: Settings) -> httpx.AsyncClient:
             write=settings.osv_write_timeout,
             pool=settings.osv_pool_timeout,
         ),
-        headers={"User-Agent": f"{settings.app_name}/0.1"},
+        headers={"User-Agent": settings.osv_user_agent},
     )
 
 

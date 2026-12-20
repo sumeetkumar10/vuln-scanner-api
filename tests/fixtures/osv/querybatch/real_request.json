@@ -1,0 +1,32 @@
+{
+  "queries": [
+    {
+      "package": {
+        "ecosystem": "PyPI",
+        "name": "requests"
+      },
+      "version": "2.31.0"
+    },
+    {
+      "package": {
+        "ecosystem": "npm",
+        "name": "lodash"
+      },
+      "version": "4.17.20"
+    },
+    {
+      "package": {
+        "ecosystem": "npm",
+        "name": "minimist"
+      },
+      "version": "1.2.5"
+    },
+    {
+      "package": {
+        "ecosystem": "PyPI",
+        "name": "flask-login"
+      },
+      "version": "0.6.2"
+    }
+  ]
+}

@@ -41,3 +41,11 @@ class SeveritySource(StrEnum):
     ADVISORY_LABEL = "advisory_label"  # database_specific.severity (GHSA label)
     NONE = "none"  # the record has no usable severity information
     UNAVAILABLE = "unavailable"  # the record itself could not be fetched (404)
+
+
+class ScanStatus(StrEnum):
+    """Lifecycle of a scan (also the DB enum ``scan_status``)."""
+
+    PENDING = "pending"
+    COMPLETED = "completed"
+    FAILED = "failed"

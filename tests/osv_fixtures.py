@@ -16,3 +16,9 @@ def load_osv(relative: str) -> Any:  # Any: fixture JSON may be an object or a l
 def load_vuln(vuln_id: str) -> JsonObject:
     record: JsonObject = load_osv(f"vulns/{vuln_id}.json")
     return record
+
+
+def load_synthetic(vuln_id: str) -> JsonObject:
+    """Hand-written records in fixtures/osv/synthetic/ (documented in the README)."""
+    record: JsonObject = load_osv(f"synthetic/{vuln_id}.json")
+    return record

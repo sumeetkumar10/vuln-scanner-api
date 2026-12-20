@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.6.0",
+  "modified": "2026-12-20T00:00:00Z",
+  "published": "2026-12-20T00:00:00Z",
+  "aliases": [],
+  "id": "SYNTH-LABEL-ONLY",
+  "summary": "Synthetic: advisory label only",
+  "affected": [
+    {
+      "package": {
+        "ecosystem": "PyPI",
+        "name": "label-pkg"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "1.2.0"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "database_specific": {
+    "severity": "HIGH"
+  }
+}

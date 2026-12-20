@@ -5,8 +5,6 @@ versions (``1.2.3``, ``v1.2.3``, ``=1.2.3``) are pinned. Upload package-lock.jso
 for a full, verifiable scan.
 """
 
-from typing import Any
-
 from app.core.errors import ManifestParseError
 from app.parsers.base import Ecosystem, ParsedDependency, ParsedManifest
 from app.parsers.npm import exact_version, load_json_object, try_json_object, unpinned_reason
@@ -44,7 +42,7 @@ class PackageJsonParser:
                 dependencies.append(self._dependency(name, spec, section, is_dev))
         return ParsedManifest(self.format_name, self.ecosystem, dependencies)
 
-    def _dependency(self, name: str, spec: Any, section: str, is_dev: bool) -> ParsedDependency:
+    def _dependency(self, name: str, spec: object, section: str, is_dev: bool) -> ParsedDependency:
         source = f"{section}.{name}"
         if not isinstance(spec, str):
             raise ManifestParseError(f"package.json {source}: version spec must be a string")

@@ -5,7 +5,8 @@ package-lock.json v2/v3) for known vulnerabilities using OSV.dev, scores
 them from CVSS vectors, stores scans in PostgreSQL and returns a report.
 Personal portfolio project, public repo.
 
-Full design and build order: /home/codespace/.claude/plans/plan-a-fastapi-service-mellow-parasol-of-f8978dfe-d550-4d83-835d-caf21265d5f7.md. Read it before starting a step.
+Full design and build order: [docs/PLAN.md](docs/PLAN.md). Read it before starting a step,
+and update it in the same PR when the design changes.
 
 ## Stack
 

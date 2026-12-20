@@ -30,9 +30,9 @@ Default decisions:
 |---|---|---|
 | 1 | Scaffolding: pyproject, config, app factory, DB session, Alembic, Compose, CI, devcontainer | Merged (PR #1) |
 | 2 | Parsers + registry + unit tests | Merged (PR #2) |
-| 3 | OSV client (retry, pagination, deadline) + respx tests + real OSV fixtures | PR #3 |
-| 4 | Severity + fixed-version extraction + tests (synthetic fixtures for CVSS v2 and `affected[].severity`) | |
-| 5 | Models + migration 0001 + repositories | |
+| 3 | OSV client (retry, pagination, deadline) + respx tests + real OSV fixtures | Merged (PR #3) |
+| 4 | Severity + fixed-version extraction (incl. recommended fix) + tests (synthetic fixtures for CVSS v2 and `affected[].severity`) | In review (`feat/severity`) |
+| 5 | Models + migration 0001 + repositories (incl. `findings.vuln_id` index, `scans.warnings`) | |
 | 6 | Services (OsvService, ScanService) + routers + integration tests | |
 | 7 | Dockerfile hardening, README usage | |
 
@@ -56,11 +56,12 @@ POST /api/v1/scans (multipart: file, optional format=)
               c. IDs whose details return 404 → finding with severity UNKNOWN,
                  "details unavailable" (kept, never dropped)
               d. withdrawn advisories skipped (cached, never reported)
-         4. severity.score(vuln, package) + fixed_versions.extract(vuln, package)
+         4. severity.score(vuln, package) + fixed_versions.extract(vuln, package, installed version)
          5. per package: dedupe findings by alias group
          6. ScanRepository.save(scan, deps, findings, summary)
          7. → ScanReport
 GET /api/v1/scans/{id} → ScanRepository.get_with_findings() → ScanReport (404 if missing)
+    built only from stored rows (incl. scans.warnings), so it equals the POST response
 ```
 
 OSV failure (retries exhausted, deadline passed, bad response) → `UpstreamUnavailableError`
@@ -79,7 +80,7 @@ vuln-scanner-api/
 │   │   ├── config.py              # pydantic-settings: all URLs, timeouts, limits
 │   │   ├── errors.py              # domain exceptions → problem+json (the only HTTP mapping)
 │   │   ├── logging.py
-│   │   └── types.py               # JsonObject (documented use of Any for open-schema JSON)
+│   │   └── types.py               # JsonObject (documented Any for open-schema JSON); Severity, SeveritySource
 │   ├── api/
 │   │   ├── deps.py                # settings, session, http client (+ services in step 6)
 │   │   └── v1/
@@ -87,8 +88,9 @@ vuln-scanner-api/
 │   │       └── scans.py           # POST /scans, GET /scans/{id}           (step 6)
 │   ├── schemas/scan.py            # ScanReport, PackageReport, FindingOut   (step 6)
 │   ├── services/
+│   │   ├── osv_record.py          # matching affected[] entry, name normalization (step 4)
 │   │   ├── severity.py            # CVSS v4/v3.x/v2 → score + rating        (step 4)
-│   │   ├── fixed_versions.py      # fixed / last_affected from affected[]   (step 4)
+│   │   ├── fixed_versions.py      # fixed / last_affected / recommended fix (step 4)
 │   │   ├── osv_service.py         # cache, withdrawn, 404 handling          (step 6)
 │   │   └── scan_service.py        # orchestration                           (step 6)
 │   ├── parsers/
@@ -116,7 +118,8 @@ vuln-scanner-api/
 │   │   └── osv/
 │   │       ├── README.md          # source, fetch date, CC-BY 4.0 attribution, synthetic files
 │   │       ├── querybatch/        # real_request/real_response + synthetic pagination pages
-│   │       └── vulns/{ID}.json    # 16 real GHSA/PYSEC records
+│   │       ├── vulns/{ID}.json    # 16 real GHSA/PYSEC records
+│   │       └── synthetic/SYNTH-*.json  # 5 hand-written records (step 4)
 │   ├── unit/
 │   │   ├── parsers/               # per-parser + registry + base tests
 │   │   ├── clients/               # retry + OSV client tests
@@ -209,22 +212,47 @@ class ManifestParser(Protocol):
 ## Severity, fixes and findings (steps 4 and 6)
 
 - **Severity source order** for a finding on package P:
-  1. the `affected[].severity` of the `affected[]` entry matching P's ecosystem and normalized
-     name (CVSS v4 → v3 → v2)
+  1. the `affected[].severity` of the `affected[]` entries matching P's ecosystem and normalized
+     name (CVSS v4 → v3 → v2 within an entry). If several entries match with different
+     severities, the highest score wins.
   2. the top-level `severity[]` (v4 → v3 → v2)
   3. `database_specific.severity`, a GHSA label (`severity_source="advisory_label"`)
   4. otherwise UNKNOWN
 
-  Vectors are scored with `cvss.CVSS4` / `CVSS3` / `CVSS2`. The v2 rating comes from the NVD
-  score bands. A vector that won't parse is logged and the next source is tried.
-- **Fixed versions:** every `ranges[].events[].fixed` from the matching `affected[]` entries,
-  with `last_affected` stored separately. They are deduplicated and sorted by ecosystem
-  semantics (`packaging.version` for PyPI, `semver` for npm, otherwise string order).
+  Vectors are scored with `cvss.CVSS4` / `CVSS3` / `CVSS2`; the score is kept to one decimal.
+  The v2 rating comes from the NVD score bands (<4.0 low, <7.0 medium, else high); v3/v4 0.0 is
+  `none`. A vector that won't parse is logged (ID and type only) and the next one is tried.
+  GHSA labels: LOW, MODERATE/MEDIUM, HIGH, CRITICAL; an unknown label gives UNKNOWN.
+- **Malformed records:** a field with the wrong shape is treated as missing and logged. It
+  never raises, so one bad advisory can't fail a scan; the finding is still reported.
+- **Matching a package:** the OSV ecosystem must match exactly; PyPI names are compared after
+  PEP 503 normalization, npm names exactly.
+- **Fixed versions:** every `fixed` event from `ECOSYSTEM` and `SEMVER` ranges of the matching
+  `affected[]` entries, with `last_affected` stored separately. `GIT` ranges are ignored (their
+  events are commit hashes). They are deduplicated and sorted by ecosystem semantics
+  (`packaging.version` for PyPI, `semver` for npm); values that don't parse are kept, last, in
+  string order. The full list is always reported.
+- **Recommended fix:** `extract()` takes the installed version.
+  - `recommended_fix`: the smallest fixed version greater than the installed one, by the same
+    ordering, **preferring stable releases**. A pre-release is recommended only if no stable
+    fix is above the installed version, or the installed version is itself a pre-release.
+    None if nothing newer is known or the versions can't be compared.
+  - `fix_available` is tri-state (`bool | None`), so the report never claims "no fix" without
+    proof:
+    - `true`: a newer fixed version exists.
+    - `false`: checked, and no fixed version is above the installed one, or none is listed
+      (e.g. lodash.trim: `last_affected` only).
+    - `null`: unknown. The installed version can't be parsed, or nothing comparable is newer
+      but a fixed version can't be parsed, or the record's details are unavailable (404).
+  - `warning`: set when a version can't be parsed (installed, or one of the fixed versions).
+    It is also logged. **Step 6 adds these warnings to the scan's warnings**, which are
+    persisted in `scans.warnings`, so GET shows them too.
 - **Withdrawn advisories** (`withdrawn` set) are skipped. They stay in the cache but are never
   reported.
 - **Details unavailable:** when an ID from querybatch returns 404, it is kept as a finding with
-  severity UNKNOWN, summary "details unavailable", `severity_source="unavailable"` and no
-  fixed versions. It counts under `unknown` in the summary.
+  severity UNKNOWN, summary "details unavailable", `severity_source="unavailable"`, no
+  fixed versions, `recommended_fix` null and `fix_available` null (unknown;
+  `fixed_versions.unavailable()`). It counts under `unknown` in the summary.
 - **Alias-group deduplication**, per package:
   - IDs that share an alias (union of `id` + `aliases`, merged transitively) form one group.
   - One finding is kept per group: the highest severity, then GHSA, then PYSEC, then the
@@ -245,6 +273,7 @@ class ManifestParser(Protocol):
 | status | enum `scan_status` | pending, completed, failed |
 | error | text null | failure reason |
 | content_sha256 | char(64) | traceability / future dedupe |
+| warnings | text[] | parser warnings (e.g. skipped `-r` includes) plus step 6's version-comparison warnings from `FixInfo.warning`, default `{}`; persisted so GET returns the same report as POST |
 | total_packages, vulnerable_packages, unverifiable_packages | int | summary |
 | critical_count, high_count, medium_count, low_count, unknown_count | int | summary, after alias dedupe |
 | created_at, completed_at | timestamptz | |
@@ -277,7 +306,10 @@ class ManifestParser(Protocol):
 | severity_source | text | cvss / advisory_label / none / unavailable |
 | fixed_versions | text[] | |
 | last_affected | text[] | |
+| recommended_fix | text null | smallest fixed version above the installed one, as of scan time |
+| fix_available | bool null | true / false / null = unknown; see "Recommended fix" above |
 | | | UNIQUE (scan_dependency_id, vuln_id) |
+| | | INDEX (vuln_id): "which scans are affected by X" lookups; the unique key above leads with `scan_dependency_id`, so it can't serve them |
 
 **osv_vulnerabilities** (detail cache)
 | column | type | notes |
@@ -299,7 +331,8 @@ ScanReport { id, status, filename, format, ecosystem, created_at, completed_at, 
   packages: [ { name, version, raw_spec, pin_status, unverifiable_reason, is_dev,
                 findings: [ { id, aliases, summary, severity, severity_source,
                               cvss_score, cvss_vector, cvss_version,
-                              fixed_versions, last_affected, url } ] } ] }
+                              fixed_versions, last_affected, recommended_fix,
+                              fix_available /* true | false | null */, url } ] } ] }
 ```
 
 | Status | When |
@@ -324,6 +357,11 @@ All errors are `application/problem+json`.
   are hand-written already. Step 4 needs synthetic records for CVSS v2 vectors and
   `affected[].severity`, because neither appears in any GHSA/PYSEC record in OSV's PyPI or npm
   exports (checked 2026-12-20).
+  - They live in `tests/fixtures/osv/synthetic/` with made-up `SYNTH-*` IDs, so the
+    GHSA/PYSEC-only license check on `vulns/` still holds. A test checks each one is listed in
+    the README.
+  - Files: `SYNTH-CVSS2-ONLY`, `SYNTH-AFFECTED-SEVERITY`, `SYNTH-BAD-VECTOR`,
+    `SYNTH-LABEL-ONLY`, `SYNTH-FIX-RANGES`.
 
 ## Verification
 
@@ -339,6 +377,10 @@ All errors are `application/problem+json`.
   - a withdrawn advisory is not reported
   - a GHSA/PYSEC pair is counted once
   - severity cases: `affected[].severity` preferred, v4-only, v2-only, the GHSA-label fallback
+  - fix cases: minimist 1.2.5 → recommended 1.2.6; installed above every fix → none,
+    `fix_available` false; unparseable installed version → none, `fix_available` null and a
+    warning; lodash.trim → `fix_available` false; a stable fix is preferred over a smaller
+    pre-release unless the installed version is a pre-release
   - ranged dependencies are unverifiable and never sent to OSV
   - lockfile v2/v3 accepted, v1 → 422
   - more than 5000 dependencies → 413
@@ -378,3 +420,23 @@ exceptions; UTF-16 files with a BOM are decoded.
   have no cached record.
 - `severity_source` gains the value `unavailable`.
 - `osv_vulnerabilities.withdrawn` is copied out of the JSON for filtering.
+
+**2026-12-20: step 5 requirements (noted before step 4)**
+- `findings.vuln_id` gets its own index; it is not a foreign key, and the unique key
+  `(scan_dependency_id, vuln_id)` can't serve lookups by `vuln_id` alone.
+- `scans.warnings` (`text[]`) stores the parser warnings, so `GET /scans/{id}` returns the same
+  report as the `POST` that created it.
+
+**2026-12-20: step 4 decisions**
+- `GIT` ranges are excluded from fixed versions (their events are commit hashes).
+- When several matching `affected[]` entries carry different severities, the highest wins.
+- Malformed record fields are treated as missing and logged, never raised.
+- `Severity` / `SeveritySource` live in `app/core/types.py` so the step 5 models don't import
+  services. Helpers for matching `affected[]` entries are in `app/services/osv_record.py`.
+- `FixInfo` gains `recommended_fix`, `fix_available` and `warning`; `extract()` takes the
+  installed version. `recommended_fix` and `fix_available` are copied onto findings (new
+  columns) and returned in the report.
+- `fix_available` is tri-state: `null` means unknown (unparseable versions, 404 details).
+- `recommended_fix` prefers stable releases; a pre-release only if no stable fix is newer or
+  the installed version is a pre-release.
+- `FixInfo.warning` (unparseable versions) goes into the persisted scan warnings in step 6.

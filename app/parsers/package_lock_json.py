@@ -7,9 +7,8 @@ with ``"name": "bar"``), otherwise from the last ``node_modules/`` path segment.
 lockfileVersion 1 is not supported.
 """
 
-from typing import Any
-
 from app.core.errors import ManifestParseError
+from app.core.types import JsonObject
 from app.parsers.base import Ecosystem, ParsedDependency, ParsedManifest
 from app.parsers.npm import exact_version, load_json_object, try_json_object
 
@@ -56,7 +55,7 @@ class PackageLockJsonParser:
         return ParsedManifest(self.format_name, self.ecosystem, dependencies, warnings)
 
     def _dependency(
-        self, path: str, entry: dict[str, Any], warnings: list[str]
+        self, path: str, entry: JsonObject, warnings: list[str]
     ) -> ParsedDependency | None:
         path_name = _name_from_path(path)
         if path_name is None:

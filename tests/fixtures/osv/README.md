@@ -50,6 +50,24 @@ triggered on demand against the real API, so these simulate it: page 1 returns a
 `next_page_token` for the first query only, and page 2 repeats one ID to test
 de-duplication.
 
+## Hand-written records (`synthetic/`)
+
+These OSV-shaped records are **hand-written for step 4** (severity scoring and
+fixed-version extraction). They are not copied or derived from any real advisory;
+package names, IDs (`SYNTH-*`), dates and the GIT commit hash are made up. They
+exist because CVSS v2 vectors and `affected[].severity` appear in no GHSA/PYSEC
+record in OSV's PyPI or npm exports (checked 2026-12-20), and because some edge
+cases (malformed vectors, odd ranges) can't be found on demand. The CVSS vectors are
+standard example vectors chosen for their known scores.
+
+| File | What it tests |
+|---|---|
+| `SYNTH-CVSS2-ONLY.json` | only a top-level `CVSS_V2` vector (`AV:N/AC:L/Au:N/C:P/I:P/A:P`, 7.5 → high by the NVD v2 bands) |
+| `SYNTH-AFFECTED-SEVERITY.json` | `affected[].severity` beats the top-level `severity[]` and the label; v4 is preferred over v3 even when v3 scores higher and is listed first; `Example_Pkg` matches `example-pkg` after PEP 503 normalization; an npm entry with the same name is ignored for PyPI; `other-pkg` has no per-package severity and falls back to top-level; `multi-pkg` has two entries with different severities (the higher wins) |
+| `SYNTH-BAD-VECTOR.json` | a malformed v4 vector falls through to v3; a non-CVSS type (`Ubuntu`) is ignored; when every vector is malformed (per-package and top-level), the `MODERATE` label is used |
+| `SYNTH-LABEL-ONLY.json` | no CVSS at all, only `database_specific.severity: HIGH` |
+| `SYNTH-FIX-RANGES.json` | PyPI `fixed` versions that need semantic sorting (1.9.0 < 1.10.0rc1 < 1.10.0 < 2.0.0rc1) and pre-release handling in `recommended_fix`, a duplicate across two entries, `last_affected`, a GIT range whose commit hash must be ignored, and a `fixed` value that isn't a version (kept, sorted last); an npm SEMVER range with a pre-release |
+
 ## Refreshing
 
 ```

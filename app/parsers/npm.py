@@ -2,11 +2,11 @@
 
 import json
 import re
-from typing import Any
 
 import semver
 
 from app.core.errors import ManifestParseError
+from app.core.types import JsonObject
 
 # Specs that point somewhere other than the npm registry.
 _NON_REGISTRY_RE = re.compile(
@@ -50,7 +50,7 @@ def unpinned_reason(spec: str) -> str:
     return f"unrecognized version spec {s}"
 
 
-def load_json_object(text: str, what: str) -> dict[str, Any]:
+def load_json_object(text: str, what: str) -> JsonObject:
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -62,7 +62,7 @@ def load_json_object(text: str, what: str) -> dict[str, Any]:
     return data
 
 
-def try_json_object(text: str) -> dict[str, Any] | None:
+def try_json_object(text: str) -> JsonObject | None:
     try:
         data = json.loads(text)
     except json.JSONDecodeError:

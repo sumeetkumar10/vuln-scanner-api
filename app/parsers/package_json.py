@@ -1,0 +1,70 @@
+"""package.json parser (npm).
+
+package.json declares ranges, so most entries are unverifiable; only exact
+versions (``1.2.3``, ``v1.2.3``, ``=1.2.3``) are pinned. Upload package-lock.json
+for a full, verifiable scan.
+"""
+
+from typing import Any
+
+from app.core.errors import ManifestParseError
+from app.parsers.base import Ecosystem, ParsedDependency, ParsedManifest
+from app.parsers.npm import exact_version, load_json_object, try_json_object, unpinned_reason
+
+# (section, is_dev); runtime sections first so a name in several sections dedupes as runtime.
+SECTIONS: tuple[tuple[str, bool], ...] = (
+    ("dependencies", False),
+    ("optionalDependencies", False),
+    ("peerDependencies", False),
+    ("devDependencies", True),
+)
+
+
+class PackageJsonParser:
+    format_name: str = "package.json"
+    ecosystem: Ecosystem = Ecosystem.NPM
+    filename_patterns: tuple[str, ...] = ("package.json",)
+
+    def sniff(self, text: str) -> bool:
+        data = try_json_object(text)
+        if data is None or "lockfileVersion" in data:
+            return False
+        return any(isinstance(data.get(section), dict) for section, _ in SECTIONS)
+
+    def parse(self, text: str) -> ParsedManifest:
+        data = load_json_object(text, "package.json")
+        dependencies: list[ParsedDependency] = []
+        for section, is_dev in SECTIONS:
+            entries = data.get(section)
+            if entries is None:
+                continue
+            if not isinstance(entries, dict):
+                raise ManifestParseError(f"package.json '{section}' must be an object")
+            for name, spec in entries.items():
+                dependencies.append(self._dependency(name, spec, section, is_dev))
+        return ParsedManifest(self.format_name, self.ecosystem, dependencies)
+
+    def _dependency(self, name: str, spec: Any, section: str, is_dev: bool) -> ParsedDependency:
+        source = f"{section}.{name}"
+        if not isinstance(spec, str):
+            raise ManifestParseError(f"package.json {source}: version spec must be a string")
+        version = exact_version(spec)
+        if version is not None:
+            return ParsedDependency.pinned(
+                name=name,
+                normalized_name=name,
+                ecosystem=self.ecosystem,
+                version=version,
+                raw_spec=spec,
+                is_dev=is_dev,
+                source=source,
+            )
+        return ParsedDependency.unverifiable(
+            name=name,
+            normalized_name=name,
+            ecosystem=self.ecosystem,
+            raw_spec=spec,
+            reason=unpinned_reason(spec),
+            is_dev=is_dev,
+            source=source,
+        )

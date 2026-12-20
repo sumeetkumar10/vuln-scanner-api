@@ -1,0 +1,155 @@
+"""Common types for manifest parsers.
+
+A parser turns the decoded text of one manifest format into a list of
+``ParsedDependency``. Only exactly pinned versions are marked ``PINNED``; every
+range, tag, URL or missing version is ``UNVERIFIABLE`` with a reason, and its
+``version`` is ``None``. Nothing is ever guessed.
+"""
+
+import codecs
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
+from enum import StrEnum
+from typing import Protocol
+
+from app.core.errors import ManifestParseError
+
+
+class Ecosystem(StrEnum):
+    """OSV ecosystem names (case matters for the OSV API)."""
+
+    PYPI = "PyPI"
+    NPM = "npm"
+
+
+class PinStatus(StrEnum):
+    PINNED = "pinned"
+    UNVERIFIABLE = "unverifiable"
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedDependency:
+    name: str
+    normalized_name: str
+    ecosystem: Ecosystem
+    version: str | None
+    raw_spec: str
+    pin_status: PinStatus
+    unverifiable_reason: str | None = None
+    is_dev: bool = False
+    source: str | None = None  # e.g. "line 12" or "node_modules/foo"
+
+    def __post_init__(self) -> None:
+        pinned = self.pin_status is PinStatus.PINNED
+        if pinned != (self.version is not None):
+            raise ValueError("version must be set if and only if the dependency is pinned")
+        if pinned == (self.unverifiable_reason is not None):
+            raise ValueError("unverifiable_reason must be set if and only if unverifiable")
+
+    @property
+    def dedupe_key(self) -> tuple[str, str | None]:
+        """Same key as the DB unique constraint (normalized_name, version), NULLs equal."""
+        return (self.normalized_name, self.version)
+
+    @classmethod
+    def pinned(
+        cls,
+        *,
+        name: str,
+        normalized_name: str,
+        ecosystem: Ecosystem,
+        version: str,
+        raw_spec: str,
+        is_dev: bool = False,
+        source: str | None = None,
+    ) -> "ParsedDependency":
+        return cls(
+            name=name,
+            normalized_name=normalized_name,
+            ecosystem=ecosystem,
+            version=version,
+            raw_spec=raw_spec,
+            pin_status=PinStatus.PINNED,
+            is_dev=is_dev,
+            source=source,
+        )
+
+    @classmethod
+    def unverifiable(
+        cls,
+        *,
+        name: str,
+        normalized_name: str,
+        ecosystem: Ecosystem,
+        raw_spec: str,
+        reason: str,
+        is_dev: bool = False,
+        source: str | None = None,
+    ) -> "ParsedDependency":
+        return cls(
+            name=name,
+            normalized_name=normalized_name,
+            ecosystem=ecosystem,
+            version=None,
+            raw_spec=raw_spec,
+            pin_status=PinStatus.UNVERIFIABLE,
+            unverifiable_reason=reason,
+            is_dev=is_dev,
+            source=source,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedManifest:
+    format_name: str
+    ecosystem: Ecosystem
+    dependencies: list[ParsedDependency]
+    warnings: list[str] = field(default_factory=list)
+
+
+class ManifestParser(Protocol):
+    """Interface every manifest format implements.
+
+    Detection is two-stage: ``filename_patterns`` (fnmatch on the lower-cased
+    basename) first, then ``sniff`` on the decoded text for uploads whose name
+    does not match any parser.
+    """
+
+    format_name: str
+    ecosystem: Ecosystem
+    filename_patterns: tuple[str, ...]
+
+    def sniff(self, text: str) -> bool: ...
+
+    def parse(self, text: str) -> ParsedManifest: ...
+
+
+def decode_manifest(content: bytes) -> str:
+    """Decode upload bytes: UTF-8 (BOM optional), or UTF-16 LE/BE when a BOM is present."""
+    if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encoding = "utf-16"  # the codec reads the BOM to pick endianness and strips it
+    else:
+        encoding = "utf-8-sig"
+    try:
+        return content.decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise ManifestParseError(
+            f"Manifest is not valid {encoding.upper()} text (byte offset {exc.start}); "
+            "upload UTF-8, or UTF-16 with a byte-order mark"
+        ) from exc
+
+
+def dedupe(dependencies: Iterable[ParsedDependency]) -> list[ParsedDependency]:
+    """Collapse dependencies sharing ``dedupe_key``, keeping first-seen order.
+
+    The first occurrence wins, except ``is_dev``: a package that is a runtime
+    dependency anywhere stays a runtime dependency (``is_dev=False``).
+    """
+    merged: dict[tuple[str, str | None], ParsedDependency] = {}
+    for dep in dependencies:
+        existing = merged.get(dep.dedupe_key)
+        if existing is None:
+            merged[dep.dedupe_key] = dep
+        elif existing.is_dev and not dep.is_dev:
+            merged[dep.dedupe_key] = replace(existing, is_dev=False)
+    return list(merged.values())

@@ -1,7 +1,14 @@
 from functools import lru_cache
 
+import httpx
 from pydantic import Field, PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app import __version__
+
+
+def _default_user_agent() -> str:
+    return f"vuln-scanner-api/{__version__} (OSV dependency scanner; httpx/{httpx.__version__})"
 
 
 class Settings(BaseSettings):
@@ -18,11 +25,15 @@ class Settings(BaseSettings):
     osv_read_timeout: float = Field(default=20.0, gt=0)
     osv_write_timeout: float = Field(default=10.0, gt=0)
     osv_pool_timeout: float = Field(default=5.0, gt=0)
+    osv_total_timeout: float = Field(default=60.0, gt=0)  # overall deadline per client call
     osv_max_retries: int = Field(default=3, ge=0)
     osv_backoff_base: float = Field(default=0.5, ge=0)
     osv_backoff_max: float = Field(default=8.0, ge=0)
+    osv_retry_after_max: float = Field(default=30.0, ge=0)
     osv_detail_concurrency: PositiveInt = 10
     osv_batch_size: int = Field(default=1000, ge=1, le=1000)
+    osv_max_pages: PositiveInt = 50
+    osv_user_agent: str = Field(default_factory=_default_user_agent)
 
     max_upload_bytes: PositiveInt = 2 * 1024 * 1024
     max_dependencies_per_scan: PositiveInt = 5000

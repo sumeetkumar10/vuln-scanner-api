@@ -1,0 +1,21 @@
+# Sample requirements file covering pinned and unverifiable forms
+--index-url https://pypi.org/simple
+-r base.txt
+-c constraints.txt
+
+Django==4.2.7
+requests==2.31.0 \
+    --hash=sha256:58cd2187c01e70e6e26505bca751777aa9f2ee0b7f4300988b709f44e013003f
+Flask_Login==0.6.2  # trailing comment
+urllib3===1.26.18
+numpy==1.24.4; python_version < "3.9"
+pydantic[email]==2.5.2
+
+celery>=5.3
+attrs~=23.1
+six
+pytz==2023.*
+click>=8.0,<9
+-e git+https://github.com/example/localpkg.git#egg=localpkg
+mylib @ https://example.com/mylib-1.0.tar.gz
+https://example.com/wheels/thing-1.0-py3-none-any.whl

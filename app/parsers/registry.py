@@ -1,0 +1,76 @@
+"""Parser lookup, format detection and the single parsing entry point.
+
+To add a format: implement ``ManifestParser`` in a new module and add an
+instance to ``build_default_registry``.
+"""
+
+from fnmatch import fnmatchcase
+from pathlib import PurePosixPath
+
+from app.core.errors import UnsupportedFormatError
+from app.parsers.base import ManifestParser, ParsedManifest, decode_manifest, dedupe
+from app.parsers.package_json import PackageJsonParser
+from app.parsers.package_lock_json import PackageLockJsonParser
+from app.parsers.requirements_txt import RequirementsTxtParser
+
+
+class ParserRegistry:
+    def __init__(self) -> None:
+        self._parsers: dict[str, ManifestParser] = {}
+
+    def register(self, parser: ManifestParser) -> None:
+        if parser.format_name in self._parsers:
+            raise ValueError(f"parser for {parser.format_name!r} already registered")
+        self._parsers[parser.format_name] = parser
+
+    @property
+    def formats(self) -> list[str]:
+        return list(self._parsers)
+
+    def get(self, format_name: str) -> ManifestParser:
+        try:
+            return self._parsers[format_name]
+        except KeyError:
+            raise UnsupportedFormatError(
+                f"Unknown format {format_name!r}; supported: {', '.join(self.formats)}"
+            ) from None
+
+    def detect(self, filename: str | None, text: str) -> ManifestParser:
+        if filename:
+            basename = PurePosixPath(filename.replace("\\", "/")).name.lower()
+            for parser in self._parsers.values():
+                if any(fnmatchcase(basename, p) for p in parser.filename_patterns):
+                    return parser
+        for parser in self._parsers.values():
+            if parser.sniff(text):
+                return parser
+        raise UnsupportedFormatError(
+            f"Could not detect the manifest format of {filename or 'the upload'!r}; "
+            f"supported: {', '.join(self.formats)} (or pass 'format' explicitly)"
+        )
+
+    def parse(
+        self, content: bytes, *, filename: str | None = None, format_name: str | None = None
+    ) -> ParsedManifest:
+        """Decode, detect (unless ``format_name`` is given), parse and dedupe."""
+        text = decode_manifest(content)
+        parser = self.get(format_name) if format_name else self.detect(filename, text)
+        manifest = parser.parse(text)
+        return ParsedManifest(
+            format_name=manifest.format_name,
+            ecosystem=manifest.ecosystem,
+            dependencies=dedupe(manifest.dependencies),
+            warnings=manifest.warnings,
+        )
+
+
+def build_default_registry() -> ParserRegistry:
+    registry = ParserRegistry()
+    # Order matters for content sniffing: the lockfile check is the most specific.
+    registry.register(PackageLockJsonParser())
+    registry.register(PackageJsonParser())
+    registry.register(RequirementsTxtParser())
+    return registry
+
+
+default_registry = build_default_registry()

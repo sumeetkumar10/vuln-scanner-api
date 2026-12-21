@@ -260,9 +260,9 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy app tests scr
 - **Migrations are tested** with an upgrade → downgrade → upgrade round trip plus
   `alembic check`.
 - **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push and pull
-  request: ruff, mypy (strict), the full test suite with coverage against a Postgres service
-  container, and a Docker Compose smoke test of the built image (health check, a scan, a
-  chunked over-limit upload, non-root user).
+  request: ruff, mypy (strict), the full test suite with coverage against the Compose
+  Postgres service (the same pinned image as local runs), and a Docker Compose smoke test
+  of the built image (health check, a scan, a chunked over-limit upload, non-root user).
 - **Dependabot** proposes weekly updates for the Python dependencies, the Docker base images
   and the GitHub Actions.
 

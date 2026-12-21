@@ -34,7 +34,7 @@ Default decisions:
 | 4 | Severity + fixed-version extraction (incl. recommended fix) + tests (synthetic fixtures for CVSS v2 and `affected[].severity`) | Merged (PR #4) |
 | 5 | Models + migration 0001 + repositories (incl. `findings.vuln_id` index, `scans.warnings`) + Postgres integration tests | Merged (PR #5) |
 | 6 | Services (OsvService, ScanService) + routers + migration 0002 (`none_count`) + end-to-end tests | Merged (PR #6) |
-| 7 | Body byte counting for chunked uploads, package-level `recommended_version` / `major_upgrade` / `unresolved_findings`, npm 0.x caret rule, Dockerfile + Compose hardening, CI smoke test, Dependabot, README | Merged-pending (`feat/hardening-docs`) |
+| 7 | Body byte counting for chunked uploads, package-level `recommended_version` / `major_upgrade` / `unresolved_findings`, npm 0.x caret rule, Dockerfile + Compose hardening, CI smoke test, Dependabot, README | Merged (PR #7) |
 
 Each step gets its own branch from an up-to-date `main` and its own PR.
 
@@ -478,7 +478,7 @@ raw input value.
 ## Verification
 
 - `uv run pytest`: unit tests always. Integration tests against Postgres from step 5 (Compose
-  locally, a service container in CI). The autouse respx fixture fails any request that isn't
+  locally and in CI, where the test job starts the Compose `db` service). The autouse respx fixture fails any request that isn't
   mocked.
 - Integration test database: `TEST_DATABASE_URL` (default `vuln_scanner_test` on the Compose
   database), created if missing and migrated to head once per session through Alembic (so the
@@ -643,3 +643,10 @@ exceptions; UTF-16 files with a BOM are decoded.
   (`API_PORT`) from environment variables with local-only defaults.
 - CI: the `docker-build` job became `docker-smoke` (no network access to OSV).
 - `.github/dependabot.yml`: weekly docker, docker-compose, github-actions and uv updates.
+
+**2026-12-21: Dependabot and CI database**
+- Dependabot ignores postgres major updates; v1 stays on PostgreSQL 16 (Dependabot PR #10,
+  16 → 19, was closed: the 18+ images move the data directory, and existing data needs
+  dump/restore or `pg_upgrade`). Digest and minor updates still come through.
+- The CI test job uses the Compose `db` service instead of a separate service container, so
+  tests run on exactly the image pinned in `docker-compose.yml`.

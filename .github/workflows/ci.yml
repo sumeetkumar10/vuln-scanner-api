@@ -22,7 +22,7 @@ jobs:
     env:
       TEST_DATABASE_URL: postgresql+asyncpg://vuln:vuln@localhost:5432/vuln_scanner_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
@@ -41,7 +41,7 @@ jobs:
   docker-smoke:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build and start the stack (migrations run in the migrate service)
         run: docker compose up -d --build --wait --wait-timeout 120
       - name: Smoke test (no OSV call; the manifest has only unverifiable dependencies)

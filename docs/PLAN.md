@@ -33,8 +33,8 @@ Default decisions:
 | 3 | OSV client (retry, pagination, deadline) + respx tests + real OSV fixtures | Merged (PR #3) |
 | 4 | Severity + fixed-version extraction (incl. recommended fix) + tests (synthetic fixtures for CVSS v2 and `affected[].severity`) | Merged (PR #4) |
 | 5 | Models + migration 0001 + repositories (incl. `findings.vuln_id` index, `scans.warnings`) + Postgres integration tests | Merged (PR #5) |
-| 6 | Services (OsvService, ScanService) + routers + migration 0002 (`none_count`) + end-to-end tests | In review (`feat/scan-service`) |
-| 7 | Dockerfile hardening, README usage, upload byte counting for chunked requests (see API shape) | |
+| 6 | Services (OsvService, ScanService) + routers + migration 0002 (`none_count`) + end-to-end tests | Merged (PR #6) |
+| 7 | Body byte counting for chunked uploads, package-level `recommended_version` / `major_upgrade` / `unresolved_findings`, npm 0.x caret rule, Dockerfile + Compose hardening, CI smoke test, Dependabot, README | Merged-pending (`feat/hardening-docs`) |
 
 Each step gets its own branch from an up-to-date `main` and its own PR.
 
@@ -42,9 +42,11 @@ Each step gets its own branch from an up-to-date `main` and its own PR.
 
 ```
 POST /api/v1/scans (multipart: file, optional format=)
- ├─ api/middleware.py             Content-Length > MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES
- │                                → 413 before the body is read
- └─ api/v1/scans.py               file > MAX_UPLOAD_BYTES (chunked uploads) → 413
+ ├─ api/middleware.py             limit = MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES
+ │                                Content-Length > limit → 413 before the body is read;
+ │                                otherwise bytes are counted as they arrive (chunked
+ │                                uploads too) and reading stops at the limit → 413
+ └─ api/v1/scans.py               file > MAX_UPLOAD_BYTES (within the multipart allowance) → 413
      └─ services/scan_service.py  ScanService.create_scan()
          1. parsers.default_registry.parse(content, filename, format_name)
               decode (UTF-8 / UTF-16 with BOM) → detect → parse → dedupe
@@ -97,7 +99,7 @@ vuln-scanner-api/
 │   │   └── types.py               # JsonObject (documented Any for open-schema JSON); Severity, SeveritySource
 │   ├── api/
 │   │   ├── deps.py                # settings, sessionmaker, lifespan http client, ScanService
-│   │   ├── middleware.py          # Content-Length limit (413 before parsing)        (step 6)
+│   │   ├── middleware.py          # body size limit: Content-Length + byte counting (steps 6, 7)
 │   │   └── v1/
 │   │       ├── router.py
 │   │       └── scans.py           # POST /scans, GET /scans/{id}           (step 6)
@@ -108,7 +110,7 @@ vuln-scanner-api/
 │   │   ├── fixed_versions.py      # fixed / last_affected / recommended fix (step 4)
 │   │   ├── osv_service.py         # cache, withdrawn, 404 handling          (step 6)
 │   │   ├── findings.py            # candidates, alias dedupe + fix merge, summary (step 6)
-│   │   ├── report.py              # ORM Scan → ScanReport                   (step 6)
+│   │   ├── report.py              # ORM Scan → ScanReport; package-level fix fields (steps 6, 7)
 │   │   └── scan_service.py        # orchestration, transactions, failures   (step 6)
 │   ├── parsers/
 │   │   ├── base.py                # ManifestParser, ParsedDependency, decode, dedupe
@@ -141,14 +143,20 @@ vuln-scanner-api/
 │   ├── unit/
 │   │   ├── parsers/               # per-parser + registry + base tests
 │   │   ├── clients/               # retry + OSV client tests
-│   │   └── test_*.py              # app, fixtures consistency, (step 4) severity, fixes
+│   │   └── test_*.py              # app, fixtures consistency, (step 4) severity, fixes,
+│   │                              # (step 7) middleware
 │   └── integration/               # conftest (test DB), factories, migrations, models,
 │                                  # repositories (step 5); osv_mock (fake OSV from the
 │                                  # frozen fixtures), scans API, scan/OSV services (step 6)
-├── Dockerfile                     # multi-stage, uv, non-root
-├── docker-compose.yml             # api + postgres:16 (healthcheck); migrate on start
+├── Dockerfile                     # multi-stage, uv, digest-pinned bases, non-root, read-only code,
+│                                  # HEALTHCHECK (step 7)
+├── docker-compose.yml             # db + one-shot migrate + api (read-only rootfs, no caps,
+│                                  # no-new-privileges, init); host-only ports (step 7)
 ├── .devcontainer/devcontainer.json  # Python 3.12, uv, docker-in-docker, Claude Code extension
-├── .github/workflows/ci.yml       # ruff, format, mypy, migrations round-trip, pytest, docker build
+├── .github/workflows/ci.yml       # ruff, format, mypy, migrations round-trip, pytest,
+│                                  # Compose smoke test (step 7)
+├── .github/dependabot.yml         # weekly: docker, docker-compose, github-actions, uv (step 7)
+├── README.md                      # portfolio README (step 7)
 ├── pyproject.toml / uv.lock / alembic.ini / .env.example
 ```
 
@@ -394,6 +402,8 @@ ScanReport { id, status, error, filename, format, ecosystem, created_at, complet
   summary: null | { total_packages, vulnerable_packages, unverifiable_packages,
              findings_by_severity: {critical, high, medium, low, none, unknown} },
   packages: [ { name, version, raw_spec, pin_status, unverifiable_reason, is_dev,
+                recommended_version, major_upgrade /* true | false | null */,
+                unresolved_findings,
                 findings: [ { id, aliases, summary, severity, severity_source,
                               cvss_score, cvss_vector, cvss_version,
                               fixed_versions, last_affected, recommended_fix,
@@ -405,9 +415,21 @@ ScanReport { id, status, error, filename, format, ecosystem, created_at, complet
 - Unless `status` is `completed`, `summary` is null and `packages` is empty, so a failed or
   pending scan can never read as "no vulnerabilities"; `error` says why it failed.
 - `major_upgrade` is computed when the report is built (not stored): true if
-  `recommended_fix` has a higher major version than the installed one (PyPI: epoch and first
-  release number; npm: semver major, so 0.x → 0.y is not major); null if there is no
-  recommended fix or either version can't be parsed.
+  `recommended_fix` crosses a breaking-version boundary from the installed one; null if there
+  is no recommended fix or either version can't be parsed.
+  - PyPI: epoch and first release number.
+  - npm (step 7): the caret rule, so the first non-zero component of major.minor.patch is
+    the breaking one: 1.x → 2.x, 0.1.x → 0.2.x and 0.0.3 → 0.0.4 are all major.
+- **Package-level fields (step 7)**, computed when the report is built, no DB change:
+  - `recommended_version`: the highest `recommended_fix` (ecosystem ordering) among the
+    package's findings with `fix_available` true; null if none.
+  - `major_upgrade`: as above, for `recommended_version`.
+  - `unresolved_findings`: findings whose `fix_available` is false or null, which upgrading
+    to `recommended_version` does not address.
+  - `recommended_version` is **not range-verified**: findings store only their fixed versions,
+    not their affected ranges, so an advisory with several ranges could still affect it
+    (e.g. B affects `<1.3` and `>=1.4,<1.6`, A is fixed in 1.5 → 1.5 is recommended). The
+    schema and README say so; range verification is on the roadmap.
 - `cvss_score` is a JSON number (one decimal). `url` comes from `OSV_VULN_URL_TEMPLATE`
   (default `https://osv.dev/vulnerability/{id}`).
 - Each request builds a cheap `ScanService` / `OsvService` / `OsvClient` around the **single
@@ -415,16 +437,21 @@ ScanReport { id, status, error, filename, format, ecosystem, created_at, complet
 
 | Status | When |
 |---|---|
-| 413 | `Content-Length` over `MAX_UPLOAD_BYTES` + `MULTIPART_OVERHEAD_BYTES` (64 KiB; rejected before the body is parsed), an uploaded file over `MAX_UPLOAD_BYTES`, or more than `MAX_DEPENDENCIES_PER_SCAN` (5000) dependencies after dedupe |
+| 413 | request body over `MAX_UPLOAD_BYTES` + `MULTIPART_OVERHEAD_BYTES` (64 KiB): by `Content-Length` before the body is read, or for chunked uploads as soon as the bytes received pass it; an uploaded file over `MAX_UPLOAD_BYTES`; or more than `MAX_DEPENDENCIES_PER_SCAN` (5000) dependencies after dedupe |
 | 415 | unknown format, or a `format` the registry doesn't know |
 | 422 | malformed content, an undecodable file, package-lock v1, or an invalid request (no file, scan id not a UUID) |
 | 404 | unknown scan id (or unknown route) |
 | 500 | unexpected error after the scan was saved; the scan is `failed`; body carries `scan_id` |
 | 502 | OSV unavailable, or the overall deadline passed; the scan is `failed`; body carries `scan_id` |
 
-**Known gap (step 7):** a chunked request (no `Content-Length`) passes the middleware, and
-Starlette receives and spools the whole body before the router's file check. Step 7 counts
-body bytes in the middleware as they arrive and stops at the limit.
+**Body limit (step 7):** the middleware wraps `receive` and counts the body bytes of every
+request (with or without `Content-Length`). Past the limit the wrapped `receive` raises;
+FastAPI would turn that into a 400 ("error parsing the body"), so the middleware also wraps
+`send`, drops the app's response and answers 413 problem+json with `Connection: close`. If the
+app had already started its response, the error propagates and the server closes the
+connection. The route never runs and no scan is saved. Starlette's own
+`RequestBodyLimitMiddleware` / FastAPI's `max_body_size` were considered: their
+`Content-Length` rejection is `text/plain`, which breaks the problem+json rule.
 
 All errors are `application/problem+json`, including framework errors (validation, unknown
 route, wrong method); validation details give the field and pydantic's message, not the
@@ -478,6 +505,10 @@ raw input value.
   - more than 5000 dependencies → 413; the limit counts after dedupe and is inclusive
   - Content-Length over the limit (+ 64 KiB allowance) → 413 before parsing; a file exactly
     at the limit is accepted; a file over it within the allowance → 413 from the file check
+  - a chunked upload over the body limit → 413, reading stops at the first chunk past it,
+    nothing saved; FastAPI's 400 for the aborted read is replaced (step 7)
+  - package `recommended_version` = highest confirmed fix (1.10 > 1.9), findings without a
+    confirmed fix counted in `unresolved_findings`; npm 0.x caret rule (step 7)
   - fix data merged across an alias group (GHSA without fix + PYSEC with fix → fix available)
   - a cancelled scan is marked failed ("cancelled"), even if cancelled again meanwhile
   - both OSV calls of a scan get the same `Deadline`; each fits alone, together → 502
@@ -487,6 +518,9 @@ raw input value.
 - End-to-end tests run the real app (lifespan included) through ASGI against Postgres, with a
   fake OSV (`tests/integration/osv_mock.py`) that answers only from the frozen fixtures plus
   small OSV-shaped records written inline in tests.
+- CI `docker-smoke` (step 7): `docker compose up --build --wait`, then `/healthz`, a scan of
+  an unverifiable-only manifest (no OSV call), a chunked over-limit upload → 413, and the
+  container user is 10001.
 - Manual: `docker compose up`, then
   `curl -F file=@tests/fixtures/manifests/requirements.txt localhost:8000/api/v1/scans`, then
   GET the returned id. This one calls the real OSV.
@@ -589,3 +623,23 @@ exceptions; UTF-16 files with a BOM are decoded.
   (previously false); the separate check in the service was removed. Group findings keep
   every member's warning.
 - `FindingOut.major_upgrade` (`bool | null`), computed in the report builder; no DB change.
+
+**2026-12-21: step 7 decisions**
+- The middleware (renamed `BodySizeLimitMiddleware`) counts body bytes of every request and
+  answers 413 problem+json once they pass the limit, replacing the app's response; the known
+  gap from step 6 is closed. Starlette's built-in limit was not used (plain-text 413).
+- `PackageReport` gains `recommended_version`, `major_upgrade` and `unresolved_findings`,
+  computed in the report builder (no DB change). `recommended_version` is not range-verified
+  (documented; on the roadmap).
+- npm `major_upgrade` follows the caret rule (0.1 → 0.2 and 0.0.3 → 0.0.4 are major). This
+  reverses the step 6 rule "0.x → 0.y is not major"; the unit test case was flipped with
+  approval.
+- Docker: base images pinned by tag + multi-arch digest (python 3.12-slim, uv 0.14.0,
+  postgres 16-alpine); runtime code owned by root (read-only for uid 10001); `HEALTHCHECK`
+  via Python urllib; uvicorn `--no-server-header`, graceful shutdown 20s.
+- Compose: one-shot `migrate` service (the api starts only after it succeeds); api with
+  read-only root filesystem + `/tmp` tmpfs (upload spool), `cap_drop: ALL`,
+  `no-new-privileges`, `init`; ports bound to 127.0.0.1; credentials and the api host port
+  (`API_PORT`) from environment variables with local-only defaults.
+- CI: the `docker-build` job became `docker-smoke` (no network access to OSV).
+- `.github/dependabot.yml`: weekly docker, docker-compose, github-actions and uv updates.

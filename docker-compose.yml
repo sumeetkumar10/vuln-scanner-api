@@ -1,30 +1,52 @@
+# Local development stack. The default credentials below are for local use only;
+# override POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB (e.g. in .env) anywhere else.
+
+x-app: &app
+  build: .
+  image: vuln-scanner-api:local
+  environment:
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vuln}:${POSTGRES_PASSWORD:-vuln}@db:5432/${POSTGRES_DB:-vuln_scanner}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  init: true
+
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     environment:
-      POSTGRES_USER: vuln
-      POSTGRES_PASSWORD: vuln
-      POSTGRES_DB: vuln_scanner
+      POSTGRES_USER: ${POSTGRES_USER:-vuln}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vuln}
+      POSTGRES_DB: ${POSTGRES_DB:-vuln_scanner}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"  # host-only; tests and alembic on the host use it
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U vuln -d vuln_scanner"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 2s
       timeout: 3s
       retries: 20
 
-  api:
-    build: .
-    environment:
-      DATABASE_URL: postgresql+asyncpg://vuln:vuln@db:5432/vuln_scanner
+  # One-shot: applies migrations, then exits; the api starts only if it succeeded.
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
     depends_on:
       db:
         condition: service_healthy
-    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  api:
+    <<: *app
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    # Root filesystem is read-only; uploads over 1 MiB are spooled to /tmp.
+    tmpfs:
+      - /tmp:size=16m,mode=1777
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    restart: unless-stopped
 
 volumes:
   pgdata:

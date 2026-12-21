@@ -6,7 +6,7 @@ from app.core.types import ScanStatus
 from app.db.models import Finding, Scan, ScanDependency
 from app.parsers.base import Ecosystem
 from app.schemas.scan import FindingOut, PackageReport, ScanReport, SeverityCounts, Summary
-from app.services.fixed_versions import is_major_upgrade
+from app.services.fixed_versions import highest_version, is_major_upgrade
 
 
 def build_report(scan: Scan, url_template: str) -> ScanReport:
@@ -55,6 +55,18 @@ def _ecosystem(value: str) -> Ecosystem | None:
 
 
 def _package(dep: ScanDependency, ecosystem: Ecosystem | None, url_template: str) -> PackageReport:
+    findings = [_finding(f, ecosystem, dep.version, url_template) for f in dep.findings]
+    # Highest of the per-finding minimal fixes, from findings with a confirmed fix only.
+    # Not checked against every finding's affected ranges (they aren't stored), and it
+    # doesn't resolve findings without a confirmed fix: see unresolved_findings.
+    recommended_version = (
+        highest_version(
+            ecosystem,
+            [f.recommended_fix for f in findings if f.fix_available is True and f.recommended_fix],
+        )
+        if ecosystem is not None
+        else None
+    )
     return PackageReport(
         name=dep.name,
         version=dep.version,
@@ -62,7 +74,14 @@ def _package(dep: ScanDependency, ecosystem: Ecosystem | None, url_template: str
         pin_status=dep.pin_status,
         unverifiable_reason=dep.unverifiable_reason,
         is_dev=dep.is_dev,
-        findings=[_finding(f, ecosystem, dep.version, url_template) for f in dep.findings],
+        recommended_version=recommended_version,
+        major_upgrade=(
+            is_major_upgrade(ecosystem, dep.version, recommended_version)
+            if ecosystem is not None
+            else None
+        ),
+        unresolved_findings=sum(1 for f in findings if f.fix_available is not True),
+        findings=findings,
     )
 
 

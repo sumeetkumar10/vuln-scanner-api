@@ -38,6 +38,45 @@ Default decisions:
 
 Each step gets its own branch from an up-to-date `main` and its own PR.
 
+## v1.1+ roadmap
+
+v1 (steps 1–7) is merged. Each milestone below is its own PR (or a short series of PRs where
+noted), on its own branch from an up-to-date `main`, and gets a plan approved before any code.
+A milestone's detailed design is added to this file in that milestone's PR.
+
+| # | Milestone | Scope | Status |
+|---|---|---|---|
+| 1 | v1.0.0 release | `CHANGELOG.md` (Keep a Changelog); a single version source (`pyproject.toml`) with a check that the tag matches it; a `v*` tag workflow that builds and pushes the image to GHCR with provenance and SBOM, signs it keyless with cosign, and creates a GitHub release from the changelog; least-privilege permissions per job | Planned |
+| 2 | Security CI | ruff `S` rules, hadolint, Trivy image scan (SARIF upload; fails only on fixable HIGH/CRITICAL), coverage gate just below current coverage, OpenSSF Scorecard (weekly + README badge), every action pinned by SHA, default `permissions: contents: read`, PR concurrency with cancel-in-progress. A separate weekly workflow scans our own dependencies (`uv export` → scan) and runs a live-OSV canary (known PyYAML and Django findings); PR CI stays network-free | Planned |
+| 3 | Review round | Code and security review in a fresh session; `docs/THREAT_MODEL.md`; `SECURITY.md` pointing to GitHub private vulnerability reporting; each fix as its own PR (with a test, per the bug-fix rule) | Planned |
+| 4 | Engine + CLI + Action | (a) Extract the scan engine from the API as a pure refactor: no behaviour change, existing tests pass unchanged. (b) Then a Typer CLI and a GitHub Action with `--fail-on <severity>` and SARIF output | Planned |
+| 5 | Range-verified `recommended_version` | Recommend a version only after checking it against every affected range of every finding for the package, not only the fixed events | Planned |
+| 6 | More lockfiles | `uv.lock` and `poetry.lock` parsers | Planned |
+
+Later, not yet planned: authentication and rate limiting; background scans (the `status`
+column already allows it); observability; a demo deployment; scan diff (what changed
+between two scans); CycloneDX input and/or output; PostgreSQL 18 upgrade (below).
+
+**PostgreSQL 18 upgrade (later).** v1 stays on PostgreSQL 16 (supported until November
+2028); Dependabot ignores postgres major updates. When the upgrade is planned:
+- **Data path:** from 18 the official image keeps data under `/var/lib/postgresql/<major>/…`
+  and refuses to start if data is mounted at the old `/var/lib/postgresql/data`
+  (docker-library/postgres#1259). The Compose volume must move to `/var/lib/postgresql`.
+- **Existing data doesn't migrate itself:** a 16 data directory can't be opened by 18.
+  Local volumes need `pg_dump` / restore (simplest for dev data) or `pg_upgrade` (needs
+  both versions); document the steps, or tell users to recreate the volume (`docker
+  compose down -v`) since scans are reproducible from the manifests.
+- **Everything in one PR:** the Compose image and volume path, the CI database (it uses the
+  Compose `db` service, so it follows automatically), the Dependabot ignore rule, and
+  "PostgreSQL 16" in CLAUDE.md, README and this file.
+- **Verify:** migrations round trip and `alembic check` on 18, full integration suite,
+  Compose smoke test, and a dump/restore of a 16 volume with a stored scan that GET
+  still returns byte-identical.
+
+Approved for use in the roadmap (2026-12-21): GHCR, cosign keyless signing, OpenSSF
+Scorecard, Typer (milestone 4), Hypothesis (dev dependency). Not yet approved:
+`prometheus-client`, any demo host.
+
 ## Request flow
 
 ```
@@ -650,3 +689,7 @@ exceptions; UTF-16 files with a BOM are decoded.
   dump/restore or `pg_upgrade`). Digest and minor updates still come through.
 - The CI test job uses the Compose `db` service instead of a separate service container, so
   tests run on exactly the image pinned in `docker-compose.yml`.
+
+**2026-12-21: v1.1+ roadmap**
+- Added the [v1.1+ roadmap](#v11-roadmap): six milestones, each its own PR, plus a list of
+  later work.

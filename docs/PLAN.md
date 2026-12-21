@@ -31,10 +31,10 @@ Default decisions:
 | 1 | Scaffolding: pyproject, config, app factory, DB session, Alembic, Compose, CI, devcontainer | Merged (PR #1) |
 | 2 | Parsers + registry + unit tests | Merged (PR #2) |
 | 3 | OSV client (retry, pagination, deadline) + respx tests + real OSV fixtures | Merged (PR #3) |
-| 4 | Severity + fixed-version extraction (incl. recommended fix) + tests (synthetic fixtures for CVSS v2 and `affected[].severity`) | In review (`feat/severity`) |
-| 5 | Models + migration 0001 + repositories (incl. `findings.vuln_id` index, `scans.warnings`) + Postgres integration tests | In review (`feat/models`) |
-| 6 | Services (OsvService, ScanService) + routers + integration tests | |
-| 7 | Dockerfile hardening, README usage | |
+| 4 | Severity + fixed-version extraction (incl. recommended fix) + tests (synthetic fixtures for CVSS v2 and `affected[].severity`) | Merged (PR #4) |
+| 5 | Models + migration 0001 + repositories (incl. `findings.vuln_id` index, `scans.warnings`) + Postgres integration tests | Merged (PR #5) |
+| 6 | Services (OsvService, ScanService) + routers + migration 0002 (`none_count`) + end-to-end tests | In review (`feat/scan-service`) |
+| 7 | Dockerfile hardening, README usage, upload byte counting for chunked requests (see API shape) | |
 
 Each step gets its own branch from an up-to-date `main` and its own PR.
 
@@ -42,30 +42,44 @@ Each step gets its own branch from an up-to-date `main` and its own PR.
 
 ```
 POST /api/v1/scans (multipart: file, optional format=)
- └─ api/v1/scans.py              size check (413) → ScanService.create_scan()
-     └─ services/scan_service.py
+ ├─ api/middleware.py             Content-Length > MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES
+ │                                → 413 before the body is read
+ └─ api/v1/scans.py               file > MAX_UPLOAD_BYTES (chunked uploads) → 413
+     └─ services/scan_service.py  ScanService.create_scan()
          1. parsers.default_registry.parse(content, filename, format_name)
               decode (UTF-8 / UTF-16 with BOM) → detect → parse → dedupe
-              → ParsedManifest (pinned | unverifiable deps, warnings)
-         2. more than MAX_DEPENDENCIES_PER_SCAN after dedupe → 413
-         3. OsvService.find_vulns(pinned deps), one shared Deadline (OSV_TOTAL_TIMEOUT)
-              a. OsvClient.query_batch: chunks of ≤1000; queries with next_page_token
-                 are re-sent with page_token until no tokens remain
-              b. for each (vuln_id, modified): cache hit if cached.modified >= modified,
-                 else OsvClient.get_vulns (bounded concurrency) → upsert into cache
-              c. IDs whose details return 404 → finding with severity UNKNOWN,
-                 "details unavailable" (kept, never dropped)
-              d. withdrawn advisories skipped (cached, never reported)
-         4. severity.score(vuln, package) + fixed_versions.extract(vuln, package, installed version)
-         5. per package: dedupe findings by alias group
-         6. ScanRepository.save(scan, deps, findings, summary)
-         7. → ScanReport
+              → ParsedManifest (pinned | unverifiable deps, warnings)       415 / 422
+         2. more than MAX_DEPENDENCIES_PER_SCAN after dedupe (all deps) → 413
+            (steps 1–2 save nothing and call no OSV)
+         3. tx A: insert scan `pending` + dependencies; commit
+         4. OsvService.find_vulns(pinned deps), one shared Deadline (OSV_TOTAL_TIMEOUT);
+            no transaction is held while waiting on OSV
+              a. OsvClient.query_batch (normalized names): chunks of ≤1000; queries
+                 with next_page_token are re-sent with page_token until none remain
+              b. cache read (own short tx): hit if cached.modified >= modified,
+                 else OsvClient.get_vulns (bounded concurrency) → upsert (own short tx)
+              c. IDs whose details return 404 → unavailable (kept, never dropped)
+              d. withdrawn advisories removed (cached, never reported; listed in a warning)
+         5. services/findings.py, per package:
+              severity.score + fixed_versions.extract (fix unknown + warning when no
+              affected[] entry names the package) → dedupe by alias group, merging
+              the group's fix data (fixed_versions.merge) → summary counts
+         6. tx B: findings + counts + warnings; ScanRepository.complete() sets
+            `completed` / completed_at and re-reads the scan
+         7. → ScanReport built from the re-read rows (services/report.py)
 GET /api/v1/scans/{id} → ScanRepository.get_with_findings() → ScanReport (404 if missing)
     built only from stored rows (incl. scans.warnings), so it equals the POST response
 ```
 
-OSV failure (retries exhausted, deadline passed, bad response) → `UpstreamUnavailableError`
-→ 502, and the scan is saved with status `failed`.
+Any failure after tx A marks the scan `failed` in a new transaction
+(`ScanRepository.mark_failed`):
+- OSV failure (retries exhausted, deadline passed, bad response) → `UpstreamUnavailableError`
+  → 502; the error column holds its (sanitized) detail.
+- Any other exception → 500 `ScanFailedError`; error "internal error" (traceback only logged).
+- Cancellation (`asyncio.CancelledError`, e.g. client disconnect) → error "cancelled", written
+  under `asyncio.shield` so a second cancellation can't interrupt it; then re-raised.
+
+Error responses for a failed scan carry `scan_id`, so the client can GET it.
 
 ## Folder structure
 
@@ -82,7 +96,8 @@ vuln-scanner-api/
 │   │   ├── logging.py
 │   │   └── types.py               # JsonObject (documented Any for open-schema JSON); Severity, SeveritySource
 │   ├── api/
-│   │   ├── deps.py                # settings, session, http client (+ services in step 6)
+│   │   ├── deps.py                # settings, sessionmaker, lifespan http client, ScanService
+│   │   ├── middleware.py          # Content-Length limit (413 before parsing)        (step 6)
 │   │   └── v1/
 │   │       ├── router.py
 │   │       └── scans.py           # POST /scans, GET /scans/{id}           (step 6)
@@ -92,7 +107,9 @@ vuln-scanner-api/
 │   │   ├── severity.py            # CVSS v4/v3.x/v2 → score + rating        (step 4)
 │   │   ├── fixed_versions.py      # fixed / last_affected / recommended fix (step 4)
 │   │   ├── osv_service.py         # cache, withdrawn, 404 handling          (step 6)
-│   │   └── scan_service.py        # orchestration                           (step 6)
+│   │   ├── findings.py            # candidates, alias dedupe + fix merge, summary (step 6)
+│   │   ├── report.py              # ORM Scan → ScanReport                   (step 6)
+│   │   └── scan_service.py        # orchestration, transactions, failures   (step 6)
 │   ├── parsers/
 │   │   ├── base.py                # ManifestParser, ParsedDependency, decode, dedupe
 │   │   ├── registry.py            # ParserRegistry, detection, default_registry
@@ -108,7 +125,8 @@ vuln-scanner-api/
 │       ├── base.py                # DeclarativeBase, naming convention, pg_enum()
 │       ├── session.py             # async engine + sessionmaker
 │       └── models/                # Scan, ScanDependency, Finding, OsvVulnerability (step 5)
-├── alembic/                       # async env.py; versions/0001_initial.py (step 5)
+├── alembic/                       # async env.py; versions/0001_initial.py (step 5),
+│                                  # 0002_scan_none_count.py (step 6)
 ├── scripts/refresh_osv_fixtures.py  # manual, one-off; never run by tests or CI
 ├── tests/
 │   ├── conftest.py                # app/client fixtures, autouse respx (assert_all_mocked)
@@ -125,7 +143,8 @@ vuln-scanner-api/
 │   │   ├── clients/               # retry + OSV client tests
 │   │   └── test_*.py              # app, fixtures consistency, (step 4) severity, fixes
 │   └── integration/               # conftest (test DB), factories, migrations, models,
-│                                  # repositories (step 5); scans API (step 6)
+│                                  # repositories (step 5); osv_mock (fake OSV from the
+│                                  # frozen fixtures), scans API, scan/OSV services (step 6)
 ├── Dockerfile                     # multi-stage, uv, non-root
 ├── docker-compose.yml             # api + postgres:16 (healthcheck); migrate on start
 ├── .devcontainer/devcontainer.json  # Python 3.12, uv, docker-in-docker, Claude Code extension
@@ -248,8 +267,15 @@ class ManifestParser(Protocol):
   - `warning`: set when a version can't be parsed (installed, or one of the fixed versions).
     It is also logged. **Step 6 adds these warnings to the scan's warnings**, which are
     persisted in `scans.warnings`, so GET shows them too.
-- **Withdrawn advisories** (`withdrawn` set) are skipped. They stay in the cache but are never
-  reported.
+- **No matching `affected[]` entry:** when OSV returns an advisory for a package but none of
+  its `affected[]` entries names it (after normalization), or `affected` is malformed,
+  severity still falls back to the top-level fields, but `extract()` returns
+  `fix_available` null (no proof of "no fix") with a warning that goes into the scan
+  warnings.
+- **Withdrawn advisories** (`withdrawn` is a non-empty string) are skipped. They stay in the
+  cache but are never reported; the scan gets one warning listing their IDs
+  (`ignored withdrawn advisories: …`). A malformed `withdrawn` is logged and treated as not
+  withdrawn, so it can't hide a finding.
 - **Details unavailable:** when an ID from querybatch returns 404, it is kept as a finding with
   severity UNKNOWN, summary "details unavailable", `severity_source="unavailable"`, no
   fixed versions, `recommended_fix` null and `fix_available` null (unknown;
@@ -257,8 +283,18 @@ class ManifestParser(Protocol):
 - **Alias-group deduplication**, per package:
   - IDs that share an alias (union of `id` + `aliases`, merged transitively) form one group.
   - One finding is kept per group: the highest severity, then GHSA, then PYSEC, then the
-    lowest id. The other IDs go into its `aliases`.
-  - Summary counts are computed after deduplication.
+    lowest id. The other IDs (and their aliases) go into its `aliases`, sorted.
+  - A 404 ID that another record lists as an alias joins that group; the scored record wins.
+  - **Fix data is merged across the group** (`fixed_versions.merge`): `fixed_versions` and
+    `last_affected` are the union; `recommended_fix` is recomputed over the union;
+    `fix_available` is true if any member is true, false only if all are false, else null.
+    So a fix listed only in the PYSEC copy is still reported.
+  - Summary counts are computed after deduplication (per package: an advisory affecting two
+    packages counts twice).
+- **Scan warnings** (persisted in `scans.warnings`, in this order, exact duplicates removed):
+  parser warnings, then each kept finding's warnings (the merged version-comparison warning
+  under the kept ID plus every group member's own `FixInfo.warning`, e.g. one copy's
+  "no affected[] entry"), then the withdrawn-advisories warning.
 - **Reproducibility:** severity and fixes are copied onto each finding, so a past report stays
   the same after the advisory changes.
 
@@ -281,9 +317,9 @@ class ManifestParser(Protocol):
 | status | enum `scan_status` | pending, completed, failed |
 | error | text null | failure reason |
 | content_sha256 | char(64) | traceability / future dedupe |
-| warnings | text[] | parser warnings (e.g. skipped `-r` includes) plus step 6's version-comparison warnings from `FixInfo.warning`, default `{}`; persisted so GET returns the same report as POST |
+| warnings | text[] | parser warnings (e.g. skipped `-r` includes), version-comparison and no-matching-entry warnings, and the withdrawn-advisories warning (step 6); default `{}`; persisted so GET returns the same report as POST |
 | total_packages, vulnerable_packages, unverifiable_packages | int | summary |
-| critical_count, high_count, medium_count, low_count, unknown_count | int | summary, after alias dedupe |
+| critical_count, high_count, medium_count, low_count, none_count, unknown_count | int | summary, after alias dedupe; `none_count` (CVSS 0.0) added in migration 0002 |
 | created_at, completed_at | timestamptz | |
 
 **scan_dependencies**
@@ -333,12 +369,16 @@ class ManifestParser(Protocol):
 Relationships: Scan 1–N ScanDependency 1–N Finding. Findings reference cache rows by ID only.
 Dependencies and findings are loaded ordered by id (insertion order).
 
-**Repositories (step 5)**: they never commit; `ScanService` (step 6) owns the transaction
-(`async with session.begin()`), so a failure can't leave a half-saved scan.
+**Repositories (step 5)**: they never commit. `ScanService` (step 6) owns the scan
+transactions (`async with sessionmaker.begin()`: tx A pending, tx B completed, or a separate
+one marking it failed), so a failure can't leave a half-saved scan; `OsvService` owns its
+short cache transactions.
 - `ScanRepository.add(scan)` inserts a scan with its dependencies and findings and returns it
   **re-read from the database**, loaded exactly like `get_with_findings`. Step 6 builds the POST
   response from that object, so POST and GET return identical reports.
 - `ScanRepository.get_with_findings(id) -> Scan | None` (selectin loading, ordered by id).
+- `ScanRepository.complete(scan) -> Scan` (step 6) flushes the changes, sets `completed` and
+  `completed_at` from the database clock, and returns the scan re-read like `add()`.
 - `ScanRepository.mark_failed(id, error) -> bool` sets `failed`, the error and `completed_at`.
 - `VulnCacheRepository.get_many(ids)` returns the cached records among `ids`.
 - `VulnCacheRepository.upsert_many(records)`: `INSERT … ON CONFLICT (id) DO UPDATE … WHERE
@@ -350,25 +390,45 @@ Dependencies and findings are loaded ordered by id (insertion order).
 ## API shape (report, step 6)
 
 ```
-ScanReport { id, status, filename, format, ecosystem, created_at, completed_at, warnings,
-  summary: { total_packages, vulnerable_packages, unverifiable_packages,
-             findings_by_severity: {critical, high, medium, low, unknown} },
+ScanReport { id, status, error, filename, format, ecosystem, created_at, completed_at, warnings,
+  summary: null | { total_packages, vulnerable_packages, unverifiable_packages,
+             findings_by_severity: {critical, high, medium, low, none, unknown} },
   packages: [ { name, version, raw_spec, pin_status, unverifiable_reason, is_dev,
                 findings: [ { id, aliases, summary, severity, severity_source,
                               cvss_score, cvss_vector, cvss_version,
                               fixed_versions, last_affected, recommended_fix,
-                              fix_available /* true | false | null */, url } ] } ] }
+                              fix_available /* true | false | null */,
+                              major_upgrade /* true | false | null */, url } ] } ] }
 ```
+
+- POST returns **201** with `Location: /api/v1/scans/{id}`; GET returns 200.
+- Unless `status` is `completed`, `summary` is null and `packages` is empty, so a failed or
+  pending scan can never read as "no vulnerabilities"; `error` says why it failed.
+- `major_upgrade` is computed when the report is built (not stored): true if
+  `recommended_fix` has a higher major version than the installed one (PyPI: epoch and first
+  release number; npm: semver major, so 0.x → 0.y is not major); null if there is no
+  recommended fix or either version can't be parsed.
+- `cvss_score` is a JSON number (one decimal). `url` comes from `OSV_VULN_URL_TEMPLATE`
+  (default `https://osv.dev/vulnerability/{id}`).
+- Each request builds a cheap `ScanService` / `OsvService` / `OsvClient` around the **single
+  `httpx.AsyncClient` created in the lifespan** and the app's sessionmaker.
 
 | Status | When |
 |---|---|
-| 413 | upload over `MAX_UPLOAD_BYTES`, or more than `MAX_DEPENDENCIES_PER_SCAN` (5000) dependencies after dedupe |
+| 413 | `Content-Length` over `MAX_UPLOAD_BYTES` + `MULTIPART_OVERHEAD_BYTES` (64 KiB; rejected before the body is parsed), an uploaded file over `MAX_UPLOAD_BYTES`, or more than `MAX_DEPENDENCIES_PER_SCAN` (5000) dependencies after dedupe |
 | 415 | unknown format, or a `format` the registry doesn't know |
-| 422 | malformed content, an undecodable file, or package-lock v1 |
-| 404 | unknown scan id |
-| 502 | OSV unavailable, or the overall deadline passed |
+| 422 | malformed content, an undecodable file, package-lock v1, or an invalid request (no file, scan id not a UUID) |
+| 404 | unknown scan id (or unknown route) |
+| 500 | unexpected error after the scan was saved; the scan is `failed`; body carries `scan_id` |
+| 502 | OSV unavailable, or the overall deadline passed; the scan is `failed`; body carries `scan_id` |
 
-All errors are `application/problem+json`.
+**Known gap (step 7):** a chunked request (no `Content-Length`) passes the middleware, and
+Starlette receives and spools the whole body before the router's file check. Step 7 counts
+body bytes in the middleware as they arrive and stops at the limit.
+
+All errors are `application/problem+json`, including framework errors (validation, unknown
+route, wrong method); validation details give the field and pydantic's message, not the
+raw input value.
 
 ## Test fixtures
 
@@ -415,8 +475,18 @@ All errors are `application/problem+json`.
     pre-release unless the installed version is a pre-release
   - ranged dependencies are unverifiable and never sent to OSV
   - lockfile v2/v3 accepted, v1 → 422
-  - more than 5000 dependencies → 413
+  - more than 5000 dependencies → 413; the limit counts after dedupe and is inclusive
+  - Content-Length over the limit (+ 64 KiB allowance) → 413 before parsing; a file exactly
+    at the limit is accepted; a file over it within the allowance → 413 from the file check
+  - fix data merged across an alias group (GHSA without fix + PYSEC with fix → fix available)
+  - a cancelled scan is marked failed ("cancelled"), even if cancelled again meanwhile
+  - both OSV calls of a scan get the same `Deadline`; each fits alone, together → 502
+  - requests reuse the single lifespan `httpx.AsyncClient`
+  - POST and GET return byte-identical reports
 - CI also runs `alembic upgrade head && alembic check && alembic downgrade base && alembic upgrade head`.
+- End-to-end tests run the real app (lifespan included) through ASGI against Postgres, with a
+  fake OSV (`tests/integration/osv_mock.py`) that answers only from the frozen fixtures plus
+  small OSV-shaped records written inline in tests.
 - Manual: `docker compose up`, then
   `curl -F file=@tests/fixtures/manifests/requirements.txt localhost:8000/api/v1/scans`, then
   GET the returned id. This one calls the real OSV.
@@ -489,3 +559,33 @@ exceptions; UTF-16 files with a BOM are decoded.
   disable_existing_loggers=False)` so running migrations doesn't disable the app's loggers
   (which broke `caplog` tests depending on test order). `alembic.ini` sets
   `path_separator = os`.
+
+**2026-12-21: step 6 decisions**
+- `findings_by_severity` gains `none` (CVSS 0.0); migration 0002 adds `scans.none_count`.
+- Reports of scans that aren't `completed` have `summary: null` and `packages: []`, plus an
+  `error` field, so a failed scan never reads as clean.
+- No matching `affected[]` entry for the package → `fix_available` null and a scan warning
+  (never "no fix" without proof); done in `extract()` (see the review changes below).
+- Alias groups merge fix data: union of fixed versions, `recommended_fix` recomputed,
+  `fix_available` true if any member is true, false only if all are false, else null.
+- Withdrawn advisories that matched are listed in one scan warning.
+- A request whose `Content-Length` exceeds `MAX_UPLOAD_BYTES` is rejected (413) by middleware
+  before the body is parsed; the router still checks the file for chunked uploads.
+- On cancellation the scan is marked failed ("cancelled") under `asyncio.shield`, then the
+  cancellation is re-raised.
+- The scan is saved `pending` first (tx A), OSV is queried with no transaction open, and
+  results are saved in tx B; `ScanRepository.complete()` added. Services get the
+  sessionmaker (not a session) so the failure path runs on a fresh session.
+- POST returns 201 + `Location`; `cvss_score` is a JSON number; error bodies of failed scans
+  carry `scan_id`; unexpected errors become 500 `ScanFailedError`.
+- `get_scan_service` wraps the single lifespan `httpx.AsyncClient` (tested).
+- `OSV_VULN_URL_TEMPLATE` setting for finding links (no hard-coded URL).
+
+**2026-12-21: step 6 review changes**
+- The Content-Length check allows `MULTIPART_OVERHEAD_BYTES` (default 64 KiB) on top of
+  `MAX_UPLOAD_BYTES`, so a file at the limit isn't rejected for its multipart wrapping.
+- Counting body bytes of chunked uploads is deferred to step 7 (known gap above).
+- `extract()` returns `fix_available` null with a warning when no `affected[]` entry matches
+  (previously false); the separate check in the service was removed. Group findings keep
+  every member's warning.
+- `FindingOut.major_upgrade` (`bool | null`), computed in the report builder; no DB change.

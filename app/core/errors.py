@@ -1,16 +1,29 @@
-"""Domain exceptions and their mapping to RFC 7807 problem+json responses."""
+"""Domain exceptions and their mapping to RFC 7807 problem+json responses.
+
+This module is the only place that turns errors into HTTP responses: domain
+exceptions (``AppError``), request validation errors and Starlette HTTP errors
+(unknown route, wrong method) all become ``application/problem+json``.
+"""
+
+from http import HTTPStatus
 
 from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+PROBLEM_JSON = "application/problem+json"
 
 
 class AppError(Exception):
     status_code: int = status.HTTP_500_INTERNAL_SERVER_ERROR
     title: str = "Internal error"
 
-    def __init__(self, detail: str) -> None:
+    def __init__(self, detail: str, *, extra: dict[str, str] | None = None) -> None:
         super().__init__(detail)
         self.detail = detail
+        # RFC 7807 extension members, e.g. {"scan_id": "..."} for a failed scan.
+        self.extra: dict[str, str] = dict(extra or {})
 
 
 class NotFoundError(AppError):
@@ -38,19 +51,67 @@ class UpstreamUnavailableError(AppError):
     title = "Vulnerability database unavailable"
 
 
-async def _app_error_handler(_: Request, exc: Exception) -> JSONResponse:
-    assert isinstance(exc, AppError)
+class ScanFailedError(AppError):
+    """An unexpected error after the scan was saved as pending; the scan is now failed."""
+
+    title = "Scan failed"
+
+
+def problem(status_code: int, title: str, detail: str, **extra: str) -> JSONResponse:
     return JSONResponse(
-        status_code=exc.status_code,
+        status_code=status_code,
         content={
             "type": "about:blank",
-            "title": exc.title,
-            "status": exc.status_code,
-            "detail": exc.detail,
+            "title": title,
+            "status": status_code,
+            "detail": detail,
+            **extra,
         },
-        media_type="application/problem+json",
+        media_type=PROBLEM_JSON,
     )
+
+
+def problem_response(exc: AppError) -> JSONResponse:
+    """Render a domain exception; also used by middleware that runs outside the handlers."""
+    return problem(exc.status_code, exc.title, exc.detail, **exc.extra)
+
+
+async def _app_error_handler(_: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, AppError)
+    return problem_response(exc)
+
+
+async def _validation_error_handler(_: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, RequestValidationError)
+    # Field locations and pydantic's messages only; the raw `input` values are left out
+    # (a message may still quote a fragment, e.g. the offending character of a UUID).
+    parts = [
+        f"{'.'.join(str(p) for p in error.get('loc', ()))}: {error.get('msg', 'invalid')}"
+        for error in exc.errors()
+    ]
+    return problem(
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "Invalid request",
+        "; ".join(parts) or "invalid request",
+    )
+
+
+async def _http_error_handler(_: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, StarletteHTTPException)
+    response = problem(exc.status_code, _reason(exc.status_code), str(exc.detail))
+    if exc.headers:
+        response.headers.update(exc.headers)
+    return response
+
+
+def _reason(status_code: int) -> str:
+    try:
+        return HTTPStatus(status_code).phrase
+    except ValueError:
+        return "Error"
 
 
 def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(AppError, _app_error_handler)
+    app.add_exception_handler(RequestValidationError, _validation_error_handler)
+    app.add_exception_handler(StarletteHTTPException, _http_error_handler)

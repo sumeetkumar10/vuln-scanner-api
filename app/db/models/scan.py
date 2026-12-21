@@ -39,6 +39,7 @@ class Scan(CreatedAtMixin, Base):
     high_count: Mapped[int] = _count()
     medium_count: Mapped[int] = _count()
     low_count: Mapped[int] = _count()
+    none_count: Mapped[int] = _count()  # CVSS 0.0 / rated none (migration 0002)
     unknown_count: Mapped[int] = _count()
 
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

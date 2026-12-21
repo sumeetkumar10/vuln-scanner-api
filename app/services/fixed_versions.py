@@ -9,10 +9,16 @@ and placed last in string order, never dropped.
 ``recommended_fix`` is the smallest fixed version above the installed one, preferring
 stable releases: a pre-release is recommended only if no stable fix is above the
 installed version, or the installed version is itself a pre-release.
+
+When no ``affected[]`` entry matches the package, ``fix_available`` is None (unknown)
+with a warning: without an entry there is no proof of "no fix".
+
+``merge`` combines the fix data of one alias group (the same issue published by
+several databases), so a fix known to only one of them is still reported.
 """
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 import semver
@@ -50,9 +56,21 @@ def extract(
     vuln: JsonObject, ecosystem: Ecosystem, normalized_name: str, installed_version: str
 ) -> FixInfo:
     vuln_id = record_id(vuln)
+    entries = matching_affected(vuln, ecosystem, normalized_name)
+    if not entries:
+        # OSV matched the package, but no affected[] entry names it (as we normalize
+        # names), or affected[] is malformed. No entry means no proof of "no fix".
+        no_entry = (
+            f"{vuln_id}: no affected[] entry for {ecosystem.value} package "
+            f"{normalized_name}; fix availability unknown"
+        )
+        logger.warning("%s", no_entry)
+        return FixInfo(
+            fixed=(), last_affected=(), recommended_fix=None, fix_available=None, warning=no_entry
+        )
     fixed: set[str] = set()
     last_affected: set[str] = set()
-    for entry in matching_affected(vuln, ecosystem, normalized_name):
+    for entry in entries:
         for event in _version_events(entry, vuln_id):
             if isinstance(value := event.get("fixed"), str) and value:
                 fixed.add(value)
@@ -72,6 +90,75 @@ def extract(
         fix_available=available,
         warning=warning,
     )
+
+
+def merge(
+    infos: Sequence[FixInfo],
+    ecosystem: Ecosystem,
+    normalized_name: str,
+    installed_version: str,
+    vuln_id: str,
+) -> FixInfo:
+    """Combine the fix data of an alias group into one ``FixInfo`` for the kept finding.
+
+    * ``fixed`` / ``last_affected``: the union, sorted as in ``extract``.
+    * ``recommended_fix``: recomputed over the union (same rules as ``extract``).
+    * ``fix_available``: True if any member is True; False only if every member is
+      False; otherwise None (unknown, e.g. one member's details were unavailable).
+    * ``warning``: from the recomputation over the union, attributed to ``vuln_id``.
+    """
+    if not infos:
+        raise ValueError("merge() needs at least one FixInfo")
+    if len(infos) == 1:
+        return infos[0]
+    fixed = _sorted_versions(ecosystem, {v for info in infos for v in info.fixed})
+    last_affected = _sorted_versions(ecosystem, {v for info in infos for v in info.last_affected})
+    states = [info.fix_available for info in infos]
+    available: bool | None
+    if any(state is True for state in states):
+        available = True
+    elif all(state is False for state in states):
+        available = False
+    else:
+        available = None
+    recommended, _, warning = _recommend(
+        ecosystem, fixed, normalized_name, installed_version, vuln_id
+    )
+    if warning is not None:
+        logger.warning("%s", warning)
+    return FixInfo(
+        fixed=fixed,
+        last_affected=last_affected,
+        # Only recommend when the group says a fix exists (the two always agree for
+        # parseable versions; this keeps the pair consistent if they ever don't).
+        recommended_fix=recommended if available else None,
+        fix_available=available,
+        warning=warning,
+    )
+
+
+def is_major_upgrade(
+    ecosystem: Ecosystem, installed: str | None, target: str | None
+) -> bool | None:
+    """True if ``target`` has a higher major version than ``installed``.
+
+    PyPI compares (epoch, first release number); npm the semver major. Only the major
+    component counts, so npm 0.x → 0.y is not major. None if either version is missing
+    or can't be parsed.
+    """
+    if installed is None or target is None:
+        return None
+    old = _parse(ecosystem, installed)
+    new = _parse(ecosystem, target)
+    if old is None or new is None:
+        return None
+    return _major(new) > _major(old)
+
+
+def _major(version: Version | semver.Version) -> tuple[int, int]:
+    if isinstance(version, Version):
+        return (version.epoch, version.release[0])
+    return (0, version.major)
 
 
 def _version_events(entry: JsonObject, vuln_id: str) -> list[JsonObject]:

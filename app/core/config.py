@@ -34,8 +34,14 @@ class Settings(BaseSettings):
     osv_batch_size: int = Field(default=1000, ge=1, le=1000)
     osv_max_pages: PositiveInt = 50
     osv_user_agent: str = Field(default_factory=_default_user_agent)
+    # Human-readable advisory page linked from each finding ({id} is the OSV id).
+    osv_vuln_url_template: str = "https://osv.dev/vulnerability/{id}"
 
+    # Limit for the uploaded file. Requests whose Content-Length exceeds
+    # max_upload_bytes + multipart_overhead_bytes (boundaries, part headers, the
+    # optional format field) are rejected before the body is parsed.
     max_upload_bytes: PositiveInt = 2 * 1024 * 1024
+    multipart_overhead_bytes: int = Field(default=64 * 1024, ge=0)
     max_dependencies_per_scan: PositiveInt = 5000
 
 

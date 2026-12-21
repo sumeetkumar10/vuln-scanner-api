@@ -135,7 +135,14 @@ async def test_requirements_txt_end_to_end(api: httpx.AsyncClient, osv_mock: Osv
         "major_upgrade": False,  # 2.31.0 → 2.32.4
         "url": "https://osv.dev/vulnerability/GHSA-9hjg-9r4m-mvj7",
     }
-    assert _package(body, "Flask_Login")["findings"] == []
+    # Package level: the highest of 2.32.4 / 2.32.0 / 2.33.0, all confirmed fixes.
+    assert [f["recommended_fix"] for f in requests["findings"]] == ["2.32.4", "2.32.0", "2.33.0"]
+    assert requests["recommended_version"] == "2.33.0"
+    assert requests["major_upgrade"] is False
+    assert requests["unresolved_findings"] == 0
+    flask_login = _package(body, "Flask_Login")
+    assert flask_login["findings"] == []
+    assert (flask_login["recommended_version"], flask_login["unresolved_findings"]) == (None, 0)
 
 
 async def test_get_returns_the_same_report_as_post(
@@ -234,6 +241,9 @@ async def test_detail_404_is_kept_as_unknown(api: httpx.AsyncClient, osv_mock: O
         "major_upgrade": None,  # no recommended fix
         "url": "https://osv.dev/vulnerability/GHSA-gone-gone-gone",
     }
+    package = _package(body, "pkg")
+    assert (package["recommended_version"], package["major_upgrade"]) == (None, None)
+    assert package["unresolved_findings"] == 1  # never reads as "fixed by upgrading"
     assert body["summary"]["vulnerable_packages"] == 1
     assert body["summary"]["findings_by_severity"]["unknown"] == 1
 
@@ -476,6 +486,45 @@ async def test_chunked_upload_over_limit_is_rejected_by_the_file_check(
     )
     assert resp.status_code == 413
     assert resp.json()["detail"] == "upload is larger than 300 bytes"
+
+
+async def test_chunked_upload_over_body_limit_stops_reading_and_saves_nothing(
+    small_api: tuple[FastAPI, httpx.AsyncClient],
+    osv_mock: OsvMock,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """No Content-Length: the middleware counts bytes and stops at BODY_LIMIT (step 7)."""
+    _, api = small_api
+    boundary = "b0undary"
+    head = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="file"; filename="requirements.txt"\r\n\r\n'
+    ).encode()
+    chunk = b"#" * 8192
+    total_chunks = 40  # ~320 KiB, far past BODY_LIMIT (~64 KiB)
+    consumed = 0
+
+    async def chunks() -> AsyncIterator[bytes]:
+        nonlocal consumed
+        yield head
+        for _ in range(total_chunks):
+            consumed += 1
+            yield chunk
+        yield f"\r\n--{boundary}--\r\n".encode()
+
+    resp = await api.post(
+        SCANS,
+        content=chunks(),
+        headers={"content-type": f"multipart/form-data; boundary={boundary}"},
+    )
+    assert "content-length" not in resp.request.headers
+    assert resp.status_code == 413
+    assert resp.headers["content-type"] == PROBLEM
+    assert resp.json()["detail"] == (f"request body is larger than the limit of {BODY_LIMIT} bytes")
+    # Reading stopped at the first chunk that took the total past the limit.
+    assert consumed == (BODY_LIMIT - len(head)) // len(chunk) + 1
+    assert not osv_mock.querybatch.called
+    assert await _scan_count(sessions) == 0
 
 
 # ------------------------------------------------------------------ client errors

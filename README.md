@@ -1,2 +1,330 @@
 # vuln-scanner-api
-REST API that scans requirements.txt / package.json for known vulnerabilities using OSV.dev
+
+[![CI](https://github.com/sumeetkumar10/vuln-scanner-api/actions/workflows/ci.yml/badge.svg)](https://github.com/sumeetkumar10/vuln-scanner-api/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+A REST API that scans dependency manifests for known vulnerabilities. Upload a
+`requirements.txt`, `package.json` or `package-lock.json` (v2/v3). The service looks up every
+pinned dependency in [OSV.dev](https://osv.dev), scores each advisory from its CVSS vector,
+saves the scan in PostgreSQL and returns a report for each package, including which version
+to upgrade to.
+
+## Why
+
+Most dependency scanners answer "is anything vulnerable?". This one also aims to make the
+answer **trustworthy** for a security tool:
+
+- It never reports a package as clean just because something went wrong.
+- It never guesses an installed version.
+- It never counts the same issue twice because two databases published it.
+- An old report stays the same even after the advisory behind it changes.
+
+The [design decisions](#key-design-decisions) below explain how.
+
+## Quick start
+
+Requirements: Docker with Compose v2.
+
+```bash
+git clone https://github.com/sumeetkumar10/vuln-scanner-api.git
+cd vuln-scanner-api
+docker compose up --build
+```
+
+Compose starts PostgreSQL 16, applies the database migrations in a one-shot `migrate`
+container, and then starts the API on <http://localhost:8000>.
+
+- Interactive API docs (OpenAPI / Swagger UI): <http://localhost:8000/docs>
+- Health check: <http://localhost:8000/healthz>
+
+> **Note:** the default Postgres credentials (`vuln` / `vuln`) are for **local use only**.
+> Set `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` (see
+> [.env.example](.env.example)) for anything else. Compose binds both ports to `127.0.0.1`.
+> If port 8000 is taken, set `API_PORT`.
+
+### Development without Docker for the app
+
+```bash
+uv sync
+docker compose up -d db          # Postgres only
+uv run alembic upgrade head
+uv run uvicorn app.main:app --reload
+```
+
+## Example
+
+Scan the sample manifest in this repo:
+
+```bash
+curl -F file=@tests/fixtures/manifests/requirements.txt http://localhost:8000/api/v1/scans
+```
+
+The response is `201 Created`, with a `Location` header pointing to
+`GET /api/v1/scans/{id}`, which returns the same report. Pass `-F format=requirements.txt`
+to override format detection.
+
+Real output from 2026-12-21, trimmed to 2 of 13 packages and 1 of the 3 `requests`
+findings:
+
+```json
+{
+  "id": "0bf9e3e7-1cb3-4547-a72c-134a7280d008",
+  "status": "completed",
+  "error": null,
+  "filename": "requirements.txt",
+  "format": "requirements.txt",
+  "ecosystem": "PyPI",
+  "created_at": "2026-12-21T04:17:10.473870Z",
+  "completed_at": "2026-12-21T04:17:15.684451Z",
+  "warnings": [
+    "line 3: skipped include 'base.txt' (only the uploaded file is scanned)"
+  ],
+  "summary": {
+    "total_packages": 13,
+    "vulnerable_packages": 3,
+    "unverifiable_packages": 7,
+    "findings_by_severity": {
+      "critical": 4, "high": 22, "medium": 29, "low": 8, "none": 0, "unknown": 0
+    }
+  },
+  "packages": [
+    {
+      "name": "requests",
+      "version": "2.31.0",
+      "raw_spec": "requests==2.31.0",
+      "pin_status": "pinned",
+      "unverifiable_reason": null,
+      "is_dev": false,
+      "recommended_version": "2.33.0",
+      "major_upgrade": false,
+      "unresolved_findings": 0,
+      "findings": [
+        {
+          "id": "GHSA-9hjg-9r4m-mvj7",
+          "aliases": ["CVE-2024-47081", "PYSEC-2026-1872"],
+          "summary": "Requests vulnerable to .netrc credentials leak via malicious URLs",
+          "severity": "medium",
+          "severity_source": "cvss",
+          "cvss_score": 5.3,
+          "cvss_vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:N/A:N",
+          "cvss_version": "3.1",
+          "fixed_versions": ["2.32.4"],
+          "last_affected": [],
+          "recommended_fix": "2.32.4",
+          "fix_available": true,
+          "major_upgrade": false,
+          "url": "https://osv.dev/vulnerability/GHSA-9hjg-9r4m-mvj7"
+        }
+      ]
+    },
+    {
+      "name": "celery",
+      "version": null,
+      "raw_spec": "celery>=5.3",
+      "pin_status": "unverifiable",
+      "unverifiable_reason": "version range >=5.3",
+      "is_dev": false,
+      "recommended_version": null,
+      "major_upgrade": null,
+      "unresolved_findings": 0,
+      "findings": []
+    }
+  ]
+}
+```
+
+Advisory data comes from OSV.dev, in this case from the
+[GitHub Advisory Database](https://github.com/github/advisory-database) (CC-BY 4.0).
+Running the same scan later will give different results as advisories are published.
+
+### Reading the report
+
+| Field | Meaning |
+|---|---|
+| `fix_available` | `true`: a fixed version newer than yours exists. `false`: checked, and none is newer. `null`: **unknown** (for example, the advisory details couldn't be fetched). It never says "no fix" without proof. |
+| `recommended_fix` | The smallest fixed version above the installed one. Stable releases are preferred. |
+| `recommended_version` | Per package: the highest `recommended_fix` among findings with `fix_available: true`. It is **not** a promise that the package is clean afterwards (see [Limitations](#limitations)). |
+| `unresolved_findings` | Findings that upgrading to `recommended_version` does not address (`fix_available` false or null). |
+| `major_upgrade` | The upgrade crosses a breaking-version boundary. PyPI uses the epoch plus the first release number. npm uses the caret rule, so `0.1.x → 0.2.0` counts as major. |
+| `summary` | `null` (with `packages: []`) unless `status` is `completed`, so a failed scan can never look clean. |
+
+### Errors
+
+All errors are `application/problem+json` ([RFC 7807](https://www.rfc-editor.org/rfc/rfc7807)).
+
+| Status | When |
+|---|---|
+| 413 | Request body over the upload limit (2 MiB + 64 KiB for the multipart wrapping), or more than 5000 dependencies |
+| 415 | Unknown manifest format |
+| 422 | Malformed or undecodable manifest, `package-lock.json` v1, or an invalid request |
+| 404 | Unknown scan id |
+| 502 | OSV unreachable or too slow. The scan is saved as `failed`, and the body carries `scan_id`. |
+| 500 | Unexpected error after the scan was saved. The scan is `failed`, and the body carries `scan_id`. |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    client([Client]) -->|multipart upload| mw[Body size limit<br/>middleware]
+    mw --> router[Router<br/>api/v1/scans.py]
+    router --> scan[ScanService]
+    scan --> parsers[Parsers<br/>requirements.txt · package.json<br/>package-lock.json]
+    scan --> osvsvc[OsvService]
+    scan --> findings[Findings<br/>severity · fixes · alias dedupe]
+    scan --> repo[(PostgreSQL<br/>scans · dependencies · findings)]
+    osvsvc --> cache[(PostgreSQL<br/>OSV detail cache)]
+    osvsvc --> osvclient[OsvClient<br/>retries · pagination · deadline]
+    osvclient -->|querybatch + vulns| osv[(OSV.dev)]
+```
+
+The code is layered as **routers → services → repositories / clients**:
+
+- **Routers** are thin. They contain no business logic and no database access.
+- **Parsers and the OSV client** raise domain exceptions. Only
+  [app/core/errors.py](app/core/errors.py) maps those exceptions to HTTP status codes.
+- **ScanService** owns the transactions. A scan is saved as `pending` before OSV is queried,
+  with no transaction held open while waiting on the network. It is then completed, or
+  marked `failed` with a reason.
+
+The full design, including the data model, request flow and every decision with its date,
+is in **[docs/PLAN.md](docs/PLAN.md)**.
+
+## Key design decisions
+
+**Never under-report.**
+- If an advisory ID comes back from OSV but its details can't be fetched (404), the finding
+  is still reported with severity `unknown`. It is never dropped.
+- `fix_available` has three states, so "unknown" is never presented as "no fix".
+- A malformed field in one advisory is logged and treated as missing. It never fails the
+  scan or hides the finding.
+- Withdrawn advisories are skipped, and the report lists them in a warning.
+
+**Unverifiable dependencies are never guessed.**
+- A dependency without an exact pin is reported as `unverifiable` with a reason, and is
+  never sent to OSV. This covers ranges (`celery>=5.3`, `^4.17.0`), wildcards, bare names,
+  and git, URL or file sources.
+- Guessing "probably the latest version" would make the scanner report whatever happens to
+  be true today, not what is actually installed.
+
+**Alias-group deduplication.**
+- The same issue often appears as a GHSA, a PYSEC and a CVE record. Records that share an
+  alias are merged into one finding per package, so counts aren't inflated.
+- The kept finding takes the highest severity and the union of the group's fixed versions.
+  So a fix listed only in the PYSEC copy is still reported.
+
+**Caching.**
+- Full OSV records are cached in PostgreSQL, so the cache survives restarts and is shared
+  between replicas.
+- Each cached record is checked against the `modified` timestamp that OSV's batch query
+  returns. A stale record is refetched, so the cache can't serve outdated data. The batch
+  query itself is never cached.
+
+**Reproducible reports.**
+- Severity, CVSS data and fix information are copied onto each finding when the scan runs.
+  An old report stays the same after the advisory changes upstream.
+- `GET` rebuilds the report from the stored rows and returns exactly what `POST` returned.
+
+**Severity scoring.** In order of preference:
+1. the package-specific `affected[].severity`
+2. the top-level CVSS vector (v4, then v3.x, then v2), scored with the `cvss` library
+3. the advisory's own label (for example GHSA "MODERATE")
+4. otherwise `unknown`
+
+**Bounded resources.**
+- Request bodies are limited by `Content-Length` and, for chunked uploads, by counting bytes
+  as they arrive. Reading stops at the limit.
+- Scans are capped at 5000 dependencies.
+- OSV calls run under one overall deadline, with retries, jittered backoff, `Retry-After`
+  support and bounded concurrency.
+
+## Testing
+
+```bash
+uv run pytest                          # everything (integration tests need Postgres)
+uv run pytest -m "not integration"     # unit tests only
+uv run ruff check . && uv run ruff format --check . && uv run mypy app tests scripts
+```
+
+- **No real network in tests.** An autouse [respx](https://lundberg.github.io/respx/)
+  fixture fails any HTTP request that isn't mocked.
+- **Frozen OSV fixtures.**
+  - Real GHSA and PYSEC records were fetched once and committed. Their source, date and
+    license are in [tests/fixtures/osv/README.md](tests/fixtures/osv/README.md).
+  - Tests never refetch them.
+  - Synthetic `SYNTH-*` records cover cases that real data doesn't, such as CVSS v2 only.
+    Each one is documented.
+- **Integration tests against real PostgreSQL.** End-to-end tests run the real app, lifespan
+  included, against Postgres, with a fake OSV built from the fixtures. They cover pagination,
+  cache staleness, retries, deadlines, cancellation, 404 details, withdrawn advisories,
+  alias merging, body limits, and POST/GET byte equality.
+- **Migrations are tested** with an upgrade → downgrade → upgrade round trip plus
+  `alembic check`.
+- **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push and pull
+  request: ruff, mypy (strict), the full test suite with coverage against a Postgres service
+  container, and a Docker Compose smoke test of the built image (health check, a scan, a
+  chunked over-limit upload, non-root user).
+- **Dependabot** proposes weekly updates for the Python dependencies, the Docker base images
+  and the GitHub Actions.
+
+## Container hardening
+
+- Multi-stage build with [uv](https://docs.astral.sh/uv/). Base images are pinned by digest.
+- The process runs as an unprivileged user (uid 10001). The code and virtualenv are owned
+  by root, so the process can't modify them.
+- In Compose, the API runs with a read-only root filesystem (plus a small `/tmp` tmpfs for
+  upload spooling), all Linux capabilities dropped, `no-new-privileges`, and an init process.
+- The image has a `HEALTHCHECK` and no `Server` header. Migrations run in a separate one-shot
+  container, so the API starts only after they succeed.
+
+## Limitations
+
+- **Scans are synchronous.** The POST waits for OSV, which can take seconds for large
+  lockfiles (bounded by `OSV_TOTAL_TIMEOUT`, 60 s by default). Scans are stored with a
+  `status`, so a background worker can be added without changing the schema.
+- **Run it behind a proxy with its own upload limit.** The app enforces its body limit
+  itself, but a reverse proxy should reject oversized uploads first (for example nginx
+  `client_max_body_size`) and handle TLS and slow clients.
+- **`recommended_version` is not range-verified.**
+  - Findings store their fixed versions, not their full affected ranges.
+  - An advisory with several affected ranges could in principle still affect the highest
+    per-finding fix.
+  - Findings without a confirmed fix are counted in `unresolved_findings`, not hidden.
+- **Ecosystems:** PyPI and npm only. `package-lock.json` v1 is rejected; regenerate it with
+  npm 7 or newer. Transitive dependencies are only seen through lockfiles.
+- **No authentication or rate limiting.** Don't expose the API publicly as is.
+- **OSV data** is licensed per source database. See the
+  [OSV data sources](https://google.github.io/osv.dev/data/).
+
+## Roadmap
+
+- Background scans (a queue and worker, with `202 Accepted` plus polling)
+- Authentication and rate limiting
+- CycloneDX SBOM input and output
+- A GitHub Action that fails a build at a configurable severity (`fail_on`)
+- `poetry.lock` and `uv.lock` support
+- Range-verified `recommended_version`, checked against every finding's affected ranges
+
+## Configuration
+
+All settings are environment variables, read by
+[app/core/config.py](app/core/config.py) (pydantic-settings). See
+[.env.example](.env.example). The main ones:
+
+| Variable | Default |
+|---|---|
+| `DATABASE_URL` | `postgresql+asyncpg://vuln:vuln@localhost:5432/vuln_scanner` |
+| `OSV_BASE_URL` | `https://api.osv.dev` |
+| `OSV_TOTAL_TIMEOUT` | `60` seconds per scan's OSV calls |
+| `MAX_UPLOAD_BYTES` | `2097152` (2 MiB) |
+| `MAX_DEPENDENCIES_PER_SCAN` | `5000` |
+
+## How this was built
+
+I designed and built this project with Claude Code as a pair programmer. Each step began with
+a written plan that I reviewed and refined, was built on its own branch, verified with ruff,
+strict mypy and the full test suite, and merged by me through a reviewed PR. Design decisions
+and trade-offs are documented in [docs/PLAN.md](docs/PLAN.md).
+
+## License
+
+[MIT](LICENSE). OSV advisory data keeps the license of its source database.

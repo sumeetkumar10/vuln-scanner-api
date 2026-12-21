@@ -140,11 +140,12 @@ def merge(
 def is_major_upgrade(
     ecosystem: Ecosystem, installed: str | None, target: str | None
 ) -> bool | None:
-    """True if ``target`` has a higher major version than ``installed``.
+    """True if moving from ``installed`` to ``target`` crosses a breaking-version boundary.
 
-    PyPI compares (epoch, first release number); npm the semver major. Only the major
-    component counts, so npm 0.x → 0.y is not major. None if either version is missing
-    or can't be parsed.
+    PyPI compares (epoch, first release number). npm follows the caret (``^``) rule: the
+    first non-zero component of major.minor.patch is the breaking one, so 1.x → 2.x,
+    0.1.x → 0.2.x and 0.0.3 → 0.0.4 are all major. None if either version is missing or
+    can't be parsed.
     """
     if installed is None or target is None:
         return None
@@ -152,13 +153,26 @@ def is_major_upgrade(
     new = _parse(ecosystem, target)
     if old is None or new is None:
         return None
-    return _major(new) > _major(old)
+    return _breaking_key(new) > _breaking_key(old)
 
 
-def _major(version: Version | semver.Version) -> tuple[int, int]:
+def highest_version(ecosystem: Ecosystem, versions: Iterable[str]) -> str | None:
+    """The highest of ``versions`` by ecosystem ordering; unparseable ones are ignored."""
+    parseable = [v for v in versions if _parse(ecosystem, v) is not None]
+    if not parseable:
+        return None
+    return _sorted_versions(ecosystem, parseable)[-1]
+
+
+def _breaking_key(version: Version | semver.Version) -> tuple[int, int, int]:
+    """The part of a version that changes on a breaking (major) release."""
     if isinstance(version, Version):
-        return (version.epoch, version.release[0])
-    return (0, version.major)
+        return (version.epoch, version.release[0], 0)
+    if version.major:
+        return (version.major, 0, 0)
+    if version.minor:
+        return (0, version.minor, 0)
+    return (0, 0, version.patch)
 
 
 def _version_events(entry: JsonObject, vuln_id: str) -> list[JsonObject]:

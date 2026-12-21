@@ -7,6 +7,7 @@ from app.parsers.base import Ecosystem
 from app.services.fixed_versions import (
     FixInfo,
     extract,
+    highest_version,
     is_major_upgrade,
     merge,
     unavailable,
@@ -277,7 +278,16 @@ def test_merge_needs_members() -> None:
         (PYPI, "3.2.0", "4.0.0rc1", True),
         (NPM, "4.17.20", "4.17.21", False),
         (NPM, "1.2.5", "2.0.0", True),
-        (NPM, "0.1.0", "0.2.0", False),  # only the major component counts
+        # npm 0.x follows the caret rule: the first non-zero component is the breaking one
+        # (step 7; previously only the major component counted).
+        (NPM, "0.1.0", "0.2.0", True),
+        (NPM, "0.1.0", "0.1.5", False),
+        (NPM, "0.9.3", "1.0.0", True),
+        (NPM, "0.0.3", "0.0.4", True),
+        (NPM, "0.0.3", "0.1.0", True),
+        (NPM, "1.2.0", "1.9.0", False),
+        (NPM, "1.2.0", "2.0.0-rc.1", True),  # a pre-release of the next major counts
+        (PYPI, "0.1.0", "0.2.0", False),  # PyPI unchanged: epoch + first release number
         (PYPI, "foo-bar", "2.0", None),  # installed can't be parsed
         (NPM, "1.0.0", "not-semver", None),  # target can't be parsed
         (PYPI, "1.0", None, None),  # no recommended fix
@@ -288,3 +298,19 @@ def test_is_major_upgrade(
     ecosystem: Ecosystem, installed: str | None, target: str | None, expected: bool | None
 ) -> None:
     assert is_major_upgrade(ecosystem, installed, target) is expected
+
+
+@pytest.mark.parametrize(
+    ("ecosystem", "versions", "expected"),
+    [
+        (PYPI, ["1.9", "1.10", "1.2"], "1.10"),  # numeric, not string, ordering
+        (PYPI, ["2.0", "2.0rc1"], "2.0"),
+        (NPM, ["1.9.0", "1.10.0"], "1.10.0"),
+        (NPM, ["2.0.0-rc.1", "1.99.0"], "2.0.0-rc.1"),
+        (NPM, ["1.0.0", "not-semver"], "1.0.0"),  # unparseable ignored
+        (NPM, ["not-semver"], None),
+        (PYPI, [], None),
+    ],
+)
+def test_highest_version(ecosystem: Ecosystem, versions: list[str], expected: str | None) -> None:
+    assert highest_version(ecosystem, versions) == expected

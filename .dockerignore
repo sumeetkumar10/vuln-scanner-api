@@ -1,10 +1,20 @@
+# Only pyproject.toml, uv.lock, app/, alembic/, alembic.ini and README.md are needed.
 .git
 .venv
 .devcontainer
 .github
+.claude
+docs
+scripts
 tests
 **/__pycache__
 .mypy_cache
 .ruff_cache
 .pytest_cache
+.coverage
 .env
+.env.*
+docker-compose*.yml
+Dockerfile
+*.md
+!README.md

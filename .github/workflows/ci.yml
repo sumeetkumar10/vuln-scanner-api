@@ -38,8 +38,26 @@ jobs:
           uv run alembic downgrade base && uv run alembic upgrade head
       - run: uv run pytest --cov=app --cov-report=term-missing
 
-  docker-build:
+  docker-smoke:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t vuln-scanner-api:ci .
+      - name: Build and start the stack (migrations run in the migrate service)
+        run: docker compose up -d --build --wait --wait-timeout 120
+      - name: Smoke test (no OSV call; the manifest has only unverifiable dependencies)
+        run: |
+          set -euo pipefail
+          base=http://127.0.0.1:8000
+          curl -fsS "$base/healthz"
+          printf 'celery>=5.3\nsix\n' > requirements.txt
+          status=$(curl -s -o scan.json -w '%{http_code}' -F file=@requirements.txt "$base/api/v1/scans")
+          test "$status" = 201
+          grep -q '"unverifiable_packages":2' scan.json
+          head -c 3000000 /dev/zero | tr '\0' '#' > big.txt
+          status=$(curl -s -o /dev/null -w '%{http_code}' -H 'Transfer-Encoding: chunked' \
+            -F file=@big.txt "$base/api/v1/scans")
+          test "$status" = 413
+          test "$(docker compose exec -T api id -u)" = 10001
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs

@@ -81,6 +81,11 @@ class OsvClient:
         )
         self._headers = {"User-Agent": settings.osv_user_agent}
 
+    @property
+    def http(self) -> httpx.AsyncClient:
+        """The shared HTTP client (the app's single lifespan client)."""
+        return self._http
+
     def new_deadline(self) -> Deadline:
         return Deadline(self._settings.osv_total_timeout)
 

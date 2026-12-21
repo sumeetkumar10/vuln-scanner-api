@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 
+from app.api.middleware import ContentLengthLimitMiddleware
 from app.api.v1.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
@@ -43,6 +44,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
     register_exception_handlers(app)
+    app.add_middleware(
+        ContentLengthLimitMiddleware,
+        max_bytes=settings.max_upload_bytes + settings.multipart_overhead_bytes,
+    )
     app.include_router(api_router)
 
     @app.get("/healthz", tags=["health"])

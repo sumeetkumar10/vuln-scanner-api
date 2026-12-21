@@ -2,7 +2,8 @@
 
 - ``TEST_DATABASE_URL`` (default: ``vuln_scanner_test`` on the Compose database); the
   database is created if missing and migrated to head once per session.
-- Each test gets a session inside a transaction that is rolled back afterwards.
+- Each test gets a session (or a sessionmaker, for code that opens its own
+  transactions) inside a transaction that is rolled back afterwards.
 - Postgres unreachable: the tests are skipped locally, but fail when ``CI`` is set.
 """
 
@@ -12,14 +13,26 @@ import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import httpx
 import pytest
+import respx
 from alembic.config import Config
+from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from alembic import command
+from app.api.deps import get_sessionmaker
+from app.core.config import Settings
+from app.main import create_app
+from tests.integration.osv_mock import OsvMock
 
 DEFAULT_TEST_DATABASE_URL = "postgresql+asyncpg://vuln:vuln@localhost:5432/vuln_scanner_test"
 ROOT = Path(__file__).resolve().parents[2]
@@ -114,3 +127,46 @@ async def session(migrated_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
             await db_session.close()
             if transaction.is_active:
                 await transaction.rollback()
+
+
+@pytest.fixture
+async def sessions(migrated_engine: AsyncEngine) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """Sessionmaker for code that runs its own transactions (the services).
+
+    Every session joins one outer transaction on one connection; their
+    ``begin()``/commit become savepoints, and everything is rolled back at the end.
+    """
+    async with migrated_engine.connect() as conn:
+        transaction = await conn.begin()
+        try:
+            yield async_sessionmaker(
+                bind=conn, expire_on_commit=False, join_transaction_mode="create_savepoint"
+            )
+        finally:
+            if transaction.is_active:
+                await transaction.rollback()
+
+
+@pytest.fixture
+def osv_mock(respx_mock: respx.MockRouter) -> OsvMock:
+    return OsvMock(respx_mock)
+
+
+@pytest.fixture
+def api_app(settings: Settings, sessions: async_sessionmaker[AsyncSession]) -> FastAPI:
+    """The real app, its sessionmaker replaced by the rolled-back test one."""
+    test_settings = settings.model_copy(
+        update={"database_url": database_url_for_tests().render_as_string(hide_password=False)}
+    )
+    app = create_app(test_settings)
+    app.dependency_overrides[get_sessionmaker] = lambda: sessions
+    return app
+
+
+@pytest.fixture
+async def api(api_app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    """HTTP client for ``api_app`` with its lifespan running (shared OSV httpx client)."""
+    async with api_app.router.lifespan_context(api_app):
+        transport = httpx.ASGITransport(app=api_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            yield client

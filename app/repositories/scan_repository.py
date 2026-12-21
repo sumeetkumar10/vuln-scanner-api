@@ -32,6 +32,24 @@ class ScanRepository:
             raise RuntimeError(f"scan {scan.id} vanished after flush")
         return loaded
 
+    async def complete(self, scan: Scan) -> Scan:
+        """Flush the scan's changes, mark it ``completed`` now; return it re-read from the DB.
+
+        ``completed_at`` comes from the database clock, like ``created_at`` and
+        ``mark_failed``. The result is loaded like ``get_with_findings``.
+        """
+        await self._session.flush()
+        await self._session.execute(
+            update(Scan)
+            .where(Scan.id == scan.id)
+            .values(status=ScanStatus.COMPLETED, completed_at=func.now())
+            .execution_options(synchronize_session=False)
+        )
+        loaded = await self._load(scan.id, populate_existing=True)
+        if loaded is None:  # pragma: no cover - flushed in this transaction
+            raise RuntimeError(f"scan {scan.id} vanished after flush")
+        return loaded
+
     async def get_with_findings(self, scan_id: uuid.UUID) -> Scan | None:
         return await self._load(scan_id, populate_existing=False)
 

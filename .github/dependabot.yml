@@ -1,15 +1,22 @@
 version: 2
+# Every ecosystem waits 7 days after a release before proposing it (cooldown), so a
+# hijacked or broken release is usually caught upstream first. Security updates are not
+# delayed by cooldown.
 updates:
   # Base images in the Dockerfile (python, uv), pinned by digest.
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
   # postgres image in docker-compose.yml (also the CI test database).
   - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     ignore:
       # Stay on PostgreSQL 16; digest and minor updates still come through. A major
       # upgrade is a planned step (data path change in 18+, dump/restore or pg_upgrade).
@@ -19,11 +26,15 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
   # Python dependencies (pyproject.toml + uv.lock).
   - package-ecosystem: uv
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       python-dependencies:
         patterns: ["*"]

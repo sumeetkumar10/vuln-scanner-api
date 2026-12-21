@@ -1,0 +1,83 @@
+name: Image scan
+
+# Trivy scan of the built container image. Informational: not a required check. Every
+# finding goes to code scanning (SARIF); the job fails only on fixable HIGH/CRITICAL
+# vulnerabilities. Runs on PRs, on main and weekly (new CVEs appear without code changes).
+#
+# Trivy comes from its official GHCR image, pinned by digest (0.77.0, released after the
+# March 2026 compromise; see GHSA-69fq-xp46-6x23), and its cosign signature is verified
+# before it runs. No trivy-action / setup-trivy. Its vulnerability database is also pulled
+# from GHCR (not the default mirror.gcr.io, a Docker Hub mirror) and cached for a day.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"  # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+jobs:
+  image-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write  # upload SARIF to code scanning
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image
+        run: |
+          docker build -t vuln-scanner-api:scan .
+          docker save vuln-scanner-api:scan -o "$RUNNER_TEMP/image.tar"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+      - name: Verify the Trivy image signature
+        run: |
+          cosign verify "$TRIVY_IMAGE" \
+            --certificate-identity 'https://github.com/aquasecurity/trivy/.github/workflows/reusable-release.yaml@refs/tags/v0.77.0' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          docker pull "$TRIVY_IMAGE"
+      - name: Cache key for today's vulnerability database
+        id: day
+        run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/trivy-cache
+          key: trivy-db-${{ steps.day.outputs.date }}
+          restore-keys: trivy-db-
+      - name: Scan (all findings → SARIF)
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy-cache"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -e TRIVY_SKIP_VERSION_CHECK=true -e TRIVY_DISABLE_TELEMETRY=true \
+            -v "$RUNNER_TEMP:/scan" -v "$PWD:/work:ro" "$TRIVY_IMAGE" image \
+            --cache-dir /scan/trivy-cache \
+            --db-repository ghcr.io/aquasecurity/trivy-db:2 \
+            --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1 \
+            --ignorefile /work/.trivyignore \
+            --input /scan/image.tar \
+            --format sarif --output /scan/trivy.sarif --exit-code 0
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+        if: always() && hashFiles(format('{0}/trivy.sarif', runner.temp)) != ''
+        with:
+          sarif_file: ${{ runner.temp }}/trivy.sarif
+          category: trivy-image
+      - name: Gate (fixable HIGH/CRITICAL only)
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -e TRIVY_SKIP_VERSION_CHECK=true -e TRIVY_DISABLE_TELEMETRY=true \
+            -v "$RUNNER_TEMP:/scan" -v "$PWD:/work:ro" "$TRIVY_IMAGE" image \
+            --cache-dir /scan/trivy-cache --skip-db-update --skip-java-db-update \
+            --ignorefile /work/.trivyignore \
+            --input /scan/image.tar \
+            --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 --format table

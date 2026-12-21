@@ -1,0 +1,6 @@
+# Accepted Trivy findings for the container image (.github/workflows/image-scan.yml).
+# One ID per line. Each entry needs a comment: why it's accepted, who decided, and a
+# review date, e.g.
+#   # Not reachable: the image never runs <binary>. Reviewed 2027-01-15, revisit 2027-04-15.
+#   CVE-2026-00000
+# Empty: nothing is accepted.

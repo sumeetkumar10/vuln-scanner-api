@@ -1,10 +1,19 @@
+from collections.abc import Awaitable, Callable
+
 import httpx
 import pytest
 import respx
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from app.core.config import Settings
-from app.core.errors import NotFoundError, PayloadTooLargeError
+from app.core.errors import (
+    NotFoundError,
+    PayloadTooLargeError,
+    _app_error_handler,
+    _http_error_handler,
+    _validation_error_handler,
+)
 
 
 async def test_healthz(client: httpx.AsyncClient) -> None:
@@ -48,3 +57,14 @@ async def test_unmocked_outbound_request_is_blocked() -> None:
     async with httpx.AsyncClient() as c:
         with pytest.raises(respx.models.AllMockedAssertionError):
             await c.get("https://api.osv.dev/v1/vulns/GHSA-xxxx")
+
+
+@pytest.mark.parametrize(
+    "handler", [_app_error_handler, _validation_error_handler, _http_error_handler]
+)
+async def test_handlers_reject_unexpected_exception_types(
+    handler: Callable[[Request, Exception], Awaitable[JSONResponse]],
+) -> None:
+    # Explicit checks, not asserts, so they also hold under `python -O`.
+    with pytest.raises(TypeError, match="unexpected exception type ValueError"):
+        await handler(Request({"type": "http"}), ValueError("x"))

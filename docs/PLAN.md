@@ -47,8 +47,8 @@ A milestone's detailed design is added to this file in that milestone's PR.
 | # | Milestone | Scope | Status |
 |---|---|---|---|
 | 1 | v1.0.0 release | `CHANGELOG.md` (Keep a Changelog); a single version source (`pyproject.toml`) with a check that the tag matches it; a `v*` tag workflow that builds and pushes the image to GHCR with provenance and SBOM, signs it keyless with cosign, and creates a GitHub release from the changelog; least-privilege permissions per job | In review (release tooling); releases after milestone 2 |
-| 2 | Security CI | ruff `S` rules, hadolint, Trivy image scan (SARIF upload; fails only on fixable HIGH/CRITICAL), coverage gate just below current coverage, OpenSSF Scorecard (weekly + README badge), every action pinned by SHA, default `permissions: contents: read`, PR concurrency with cancel-in-progress. A separate weekly workflow scans our own dependencies (`uv export` → scan) and runs a live-OSV canary (known PyYAML and Django findings); PR CI stays network-free | Planned |
-| 3 | Review round | Code and security review in a fresh session; `docs/THREAT_MODEL.md`; `SECURITY.md` pointing to GitHub private vulnerability reporting; each fix as its own PR (with a test, per the bug-fix rule) | Planned |
+| 2 | Security CI | ruff `S` rules, hadolint, Trivy image scan (SARIF upload; fails only on fixable HIGH/CRITICAL), coverage gate just below current coverage, OpenSSF Scorecard (weekly + README badge), every action pinned by SHA, default `permissions: contents: read`, PR concurrency with cancel-in-progress. A separate weekly workflow scans our own dependencies (`uv export` → scan) and runs a live-OSV canary (known PyYAML and Django findings); PR CI stays network-free | In review |
+| 3 | Review round | Code and security review in a fresh session; `docs/THREAT_MODEL.md`; `SECURITY.md` pointing to GitHub private vulnerability reporting; each fix as its own PR (with a test, per the bug-fix rule); Hypothesis property tests for the parsers against hostile manifests | Planned |
 | 4 | Engine + CLI + Action | (a) Extract the scan engine from the API as a pure refactor: no behaviour change, existing tests pass unchanged. (b) Then a Typer CLI and a GitHub Action with `--fail-on <severity>` and SARIF output | Planned |
 | 5 | Range-verified `recommended_version` | Recommend a version only after checking it against every affected range of every finding for the package, not only the fixed events | Planned |
 | 6 | More lockfiles | `uv.lock` and `poetry.lock` parsers | Planned |
@@ -198,6 +198,11 @@ vuln-scanner-api/
 │                                  # release; manual run = dry run (milestone 1)
 ├── .github/dependabot.yml         # weekly: docker, docker-compose, github-actions, uv (step 7)
 ├── scripts/release_check.py       # version / changelog / tag checks (milestone 1)
+├── scripts/live_check.py          # weekly self-scan + live-OSV canary (milestone 2)
+├── .github/workflows/image-scan.yml  # Trivy image scan, SARIF; PRs/main/weekly (milestone 2)
+├── .github/workflows/scorecard.yml   # OpenSSF Scorecard (milestone 2)
+├── .github/workflows/live-osv.yml    # weekly self-scan + canary, real OSV (milestone 2)
+├── .hadolint.yaml / .trivyignore  # hadolint threshold; accepted Trivy findings (milestone 2)
 ├── CHANGELOG.md                   # Keep a Changelog (milestone 1)
 ├── README.md                      # portfolio README (step 7)
 ├── pyproject.toml / uv.lock / alembic.ini / .env.example
@@ -639,6 +644,78 @@ passed the full security CI (milestone 2's changes go into the same `[Unreleased
    `latest`.
 If the candidate run fails, fix it in a PR and release `1.0.0rc2`; tags are never reused.
 
+## Security CI (milestone 2)
+
+PR CI stays network-free apart from installing tools: tests never call OSV, and the only
+workflow that does is the weekly `live-osv.yml`.
+
+**All workflows.** Read-only defaults (`ci.yml`, `image-scan.yml`, `live-osv.yml`:
+`contents: read`; `release.yml`, `scorecard.yml`: `permissions: {}`), extra permissions only
+on the job that needs them. Every action pinned by commit SHA with a `# vX.Y.Z` comment
+(Dependabot updates both). `persist-credentials: false` on every checkout. `ci.yml` and
+`image-scan.yml` cancel superseded PR runs (`cancel-in-progress` only for pull requests).
+`release.yml`, `scorecard.yml` and `live-osv.yml` set `cache-mode: none`. Container tools
+(hadolint, Trivy) are pinned by digest; Dependabot can't update images referenced in
+workflows, so those pins are updated by hand.
+
+**Monthly: check the hadolint and Trivy image pins.** Dependabot doesn't see them, so once
+a month:
+- hadolint (`ci.yml`): newest release of `hadolint/hadolint`; update the tag and the
+  `ghcr.io/hadolint/hadolint` index digest.
+- Trivy (`image-scan.yml`): newest release of `aquasecurity/trivy`, and Aqua's security
+  advisories (GHSA-69fq-xp46-6x23 and any newer) for affected versions. Prefer a release
+  that is a few days old and marked immutable. Update the tag, the
+  `ghcr.io/aquasecurity/trivy` index digest and the version in the `cosign verify`
+  identity (`…/reusable-release.yaml@refs/tags/vX.Y.Z`).
+- Verify each new digest's signature where one exists (Trivy: the same `cosign verify`
+  command as the workflow) and that CI passes before merging.
+
+**`ci.yml` (`lint-type-test`, `docker-smoke`; required checks, names unchanged).**
+- ruff `S` (bandit): tests ignore `S101`; the five `assert`s in `app/` became explicit checks
+  that raise (`TypeError` in the exception handlers, `RuntimeError` for internal
+  invariants), because `python -O` strips asserts.
+- zizmor (dev dependency, hash-locked) on `.github/` (workflows and `dependabot.yml`),
+  offline audits. Default persona: no findings; pedantic only asks for job names, which
+  aren't added because they'd rename the required checks.
+- hadolint `ghcr.io/hadolint/hadolint:v2.17.0@sha256:fcfb13bc…`, `.hadolint.yaml` with
+  `failure-threshold: style` (any finding fails).
+- Coverage: `[tool.coverage]` in `pyproject.toml` with `branch = true`, `fail_under = 96`
+  (current: 97.3%). Only CI passes `--cov`, so local runs without Postgres don't trip it.
+
+**`image-scan.yml` (informational, not a required check).** PRs, main, weekly, manual.
+Builds the image, saves it as a tarball, and scans the tarball (Trivy never gets the
+Docker socket) running as the runner user. Trivy: `ghcr.io/aquasecurity/trivy:0.77.0` by
+index digest `sha256:6c905f47…`. 0.77.0 (2026-12-01, an immutable release) is well after
+GHSA-69fq-xp46-6x23, which lists only 0.69.4 (all channels) and Docker Hub 0.69.5/0.69.6 as
+affected. Before it runs, `cosign verify` checks the digest against Trivy's release
+identity (`…/aquasecurity/trivy/.github/workflows/reusable-release.yaml@refs/tags/v0.77.0`,
+GitHub OIDC issuer). The database comes from `ghcr.io/aquasecurity/trivy-db:2` (not the
+default `mirror.gcr.io`, a Docker Hub mirror), cached per day with `actions/cache`. Two
+passes: all findings to SARIF (`category: trivy-image`, uploaded even if the gate fails),
+then the gate `--ignore-unfixed --severity HIGH,CRITICAL --exit-code 1`. Accepted findings
+go in `.trivyignore`, each with a reason and a review date. Version check and telemetry off.
+
+**`scorecard.yml`.** Main, weekly, `branch_protection_rule`; follows the action's own
+example so published results are accepted (no workflow-level env or write permissions; the
+job uses only checkout, scorecard-action and upload-sarif). `publish_results: true` for the
+README badge. No PAT, so Branch-Protection may score partially.
+
+**`live-osv.yml` (weekly, manual).** Starts the Compose stack, then `scripts/live_check.py`
+(unit-tested offline in `tests/unit/test_live_check.py`; reports parsed with the API's own
+`ScanReport` schema):
+- `self-scan`: `uv export --no-dev` → POST. Fails on any runtime finding (any severity,
+  `unknown` included) or unverifiable runtime dependency. `--only-dev` is scanned and
+  reported, not gated.
+- `canary`: `PyYAML==5.3.1`, `Django==3.2.0`. CVE-2020-14343, CVE-2021-35042 and
+  CVE-2022-28346 must each be reported (matched by id or alias) with severity at least high
+  and `fix_available: true`; no two findings of a package may share an alias. IDs were
+  confirmed against live OSV on 2026-12-21 (GHSA and PYSEC copies of each exist). No counts
+  are asserted.
+- A failing scheduled run is reported by GitHub's usual workflow-failure notification.
+
+**Dependabot.** `cooldown: default-days: 7` on every ecosystem (zizmor `dependabot-cooldown`):
+version updates wait a week after a release. Security updates aren't delayed.
+
 ## Change log
 
 **2026-12-20: changes approved with the plan**
@@ -784,3 +861,21 @@ exceptions; UTF-16 files with a BOM are decoded.
 - v1.0.0 is released through two PRs: `1.0.0rc1` (tagged, to test the full publish path),
   then `1.0.0` (review change).
 - `app/main.py` used a hard-coded `"0.1.0"`; it now uses `app.__version__`.
+
+**2026-12-21: milestone 2 (security CI) decisions**
+- The pinned CI Postgres service is gone (#11), so nothing to pin there; CodeQL stays on
+  GitHub's default setup (no workflow).
+- Actions pinned at the versions in use (checkout v7.0.1, setup-uv v7.6.0), not the newest
+  majors.
+- Trivy only via its GHCR image, pinned by digest, signature verified on every run; DB from
+  GHCR; `image-scan` is informational, not required (review decisions).
+- zizmor runs on all of `.github/` (dev dependency, not `uvx`).
+- Coverage `fail_under = 96` with branch coverage; amd64 only; the self-scan fails on any
+  runtime finding (review decisions).
+- Added beyond the plan: Dependabot cooldown (zizmor finding), `cache-mode: none` on the
+  release, Scorecard and live workflows, Trivy scans a tarball instead of using the Docker
+  socket, and a test that the exception handlers still reject unexpected types.
+- Hypothesis moves to milestone 3 (parser property tests).
+- `cache-mode` is documented in GitHub's workflow syntax reference
+  (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#cache-mode);
+  kept (review check). Pins of container tools are checked monthly (review change).

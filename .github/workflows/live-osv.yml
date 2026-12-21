@@ -1,0 +1,48 @@
+name: Live OSV
+
+# The only workflow that calls the real OSV.dev (PR CI stays network-free). Weekly:
+# - self-scan: our own dependencies (uv export → the running API). Fails on any runtime
+#   finding or unverifiable runtime dependency; dev dependencies are reported only.
+# - canary: PyYAML 5.3.1 and Django 3.2.0 must still be reported with known advisories
+#   (scripts/live_check.py), so a broken OSV integration can't pass silently.
+on:
+  schedule:
+    - cron: "41 6 * * 1"  # Mondays 06:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+cache-mode: none
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  live-osv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
+        with:
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Start the stack (real OSV)
+        run: docker compose up -d --build --wait --wait-timeout 180
+      - name: Self-scan of our own dependencies
+        run: |
+          set -euo pipefail
+          uv export --frozen --no-dev --no-hashes --no-emit-project -o "$RUNNER_TEMP/runtime.txt"
+          uv export --frozen --only-dev --no-hashes --no-emit-project -o "$RUNNER_TEMP/dev.txt"
+          uv run --no-sync python scripts/live_check.py self-scan \
+            --runtime "$RUNNER_TEMP/runtime.txt" --dev "$RUNNER_TEMP/dev.txt"
+      - name: Live-OSV canary
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync python scripts/live_check.py canary
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs

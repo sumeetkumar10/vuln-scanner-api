@@ -1,6 +1,7 @@
 # vuln-scanner-api
 
 [![CI](https://github.com/sumeetkumar10/vuln-scanner-api/actions/workflows/ci.yml/badge.svg)](https://github.com/sumeetkumar10/vuln-scanner-api/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sumeetkumar10/vuln-scanner-api/badge)](https://scorecard.dev/viewer/?uri=github.com/sumeetkumar10/vuln-scanner-api)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A REST API that scans dependency manifests for known vulnerabilities. Upload a
@@ -264,7 +265,24 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy app tests scr
   Postgres service (the same pinned image as local runs), and a Docker Compose smoke test
   of the built image (health check, a scan, a chunked over-limit upload, non-root user).
 - **Dependabot** proposes weekly updates for the Python dependencies, the Docker base images
-  and the GitHub Actions.
+  and the GitHub Actions, each at least 7 days after its release (cooldown).
+
+### Security checks in CI
+
+| Check | Where | Gate |
+|---|---|---|
+| ruff `S` (bandit rules) | `ci.yml` | any finding; no `assert` in production code |
+| [zizmor](https://docs.zizmor.sh/) (GitHub Actions and Dependabot config) | `ci.yml` | any finding (offline audits) |
+| [hadolint](https://github.com/hadolint/hadolint) (Dockerfile) | `ci.yml` | any finding |
+| Coverage (line + branch) | `ci.yml` | below 96% |
+| [Trivy](https://trivy.dev/) image scan | `image-scan.yml`: PRs, main, weekly | fixable HIGH/CRITICAL; all findings go to code scanning |
+| [OpenSSF Scorecard](https://scorecard.dev/) | `scorecard.yml`: main, weekly | informational (badge above) |
+| CodeQL | GitHub default setup | code scanning alerts |
+| Self-scan + live-OSV canary | `live-osv.yml`: weekly | any runtime finding in our own dependencies; known PyYAML / Django advisories no longer reported |
+
+Every workflow starts from read-only permissions, every action is pinned by commit SHA, and
+tools that run as containers (hadolint, Trivy) are pinned by digest. Trivy's cosign
+signature is verified before it runs. PR CI never calls OSV; only `live-osv.yml` does.
 
 ## Container hardening
 

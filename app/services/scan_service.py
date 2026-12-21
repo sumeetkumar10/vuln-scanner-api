@@ -200,7 +200,8 @@ def _findings_by_dependency(
 ) -> dict[DependencyKey, list[FindingData]]:
     result: dict[DependencyKey, list[FindingData]] = {}
     for dep, vuln_ids in zip(pinned, osv.vuln_ids, strict=True):
-        assert dep.version is not None  # pinned
+        if dep.version is None:  # only pinned dependencies are sent to OSV
+            raise RuntimeError(f"unpinned dependency {dep.name!r} in OSV results")
         candidates = [
             candidate_from_record(
                 vid, osv.records[vid], dep.ecosystem, dep.normalized_name, dep.version

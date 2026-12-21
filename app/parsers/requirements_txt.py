@@ -131,7 +131,8 @@ class RequirementsTxtParser:
             return self._unverifiable(req.name, text, "direct URL reference", source)
         version, reason = _pinned_version(list(req.specifier))
         if version is None:
-            assert reason is not None
+            if reason is None:  # _pinned_version returns a version or a reason
+                raise RuntimeError(f"no version and no reason for {text!r}")
             return self._unverifiable(req.name, text, reason, source)
         return ParsedDependency.pinned(
             name=req.name,

@@ -12,6 +12,9 @@ on:
 
 permissions: {}  # each job asks for only what it needs
 
+# Blocks all cache access (GitHub Actions, September 2026): a release never restores a cache.
+cache-mode: none
+
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false  # never cancel a release half-way

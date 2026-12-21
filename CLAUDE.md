@@ -76,3 +76,6 @@ GitHub Actions.
 - Never commit .env, secrets, tokens or real customer data.
 - This is clean-room work: no code, designs or data from my employer.
 - Ask before deleting files outside what the current step changes.
+- Never run destructive git commands (reset --hard, checkout/restore that discards changes,
+  branch -D, clean -f, force-push) without asking first; force-push only to our own feature
+  branches after a rebase.

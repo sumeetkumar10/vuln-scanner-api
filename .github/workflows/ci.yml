@@ -21,10 +21,14 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-      - run: uv sync --frozen
+      # --locked fails if uv.lock is out of date with pyproject.toml (e.g. a version bump).
+      - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy app tests scripts
+      # GitHub Actions security lint (offline audits only; no network, no token).
+      # Only release.yml for now: milestone 2 fixes ci.yml's findings and lints every workflow.
+      - run: uv run zizmor --offline .github/workflows/release.yml
       - name: Migrations round-trip
         env:
           DATABASE_URL: ${{ env.TEST_DATABASE_URL }}

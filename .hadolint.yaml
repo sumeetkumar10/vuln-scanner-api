@@ -1,0 +1,3 @@
+# hadolint configuration (CI runs the pinned image in lint-type-test).
+# Fail on every rule level, style included: the Dockerfile has no findings today.
+failure-threshold: style

@@ -44,5 +44,10 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   Compose it has a read-only root filesystem, all capabilities dropped and
   `no-new-privileges`. Base images are pinned by digest.
 - Tests never touch the network; OSV fixtures are frozen snapshots.
+- Security CI: ruff `S` rules, zizmor, hadolint, a coverage gate, a Trivy image scan
+  (SARIF to code scanning; fails on fixable HIGH/CRITICAL), OpenSSF Scorecard, and a weekly
+  self-scan of our own dependencies plus a live-OSV canary. Workflows start from read-only
+  permissions; actions are pinned by SHA; Dependabot waits 7 days before version updates.
+- Production code no longer relies on `assert` for invariants (stripped by `python -O`).
 
 [Unreleased]: https://github.com/sumeetkumar10/vuln-scanner-api/commits/main

@@ -77,12 +77,14 @@ def problem_response(exc: AppError) -> JSONResponse:
 
 
 async def _app_error_handler(_: Request, exc: Exception) -> JSONResponse:
-    assert isinstance(exc, AppError)
+    if not isinstance(exc, AppError):  # the handler is registered for this type only
+        raise TypeError(f"unexpected exception type {type(exc).__name__}") from exc
     return problem_response(exc)
 
 
 async def _validation_error_handler(_: Request, exc: Exception) -> JSONResponse:
-    assert isinstance(exc, RequestValidationError)
+    if not isinstance(exc, RequestValidationError):  # the handler is registered for this type only
+        raise TypeError(f"unexpected exception type {type(exc).__name__}") from exc
     # Field locations and pydantic's messages only; the raw `input` values are left out
     # (a message may still quote a fragment, e.g. the offending character of a UUID).
     parts = [
@@ -97,7 +99,8 @@ async def _validation_error_handler(_: Request, exc: Exception) -> JSONResponse:
 
 
 async def _http_error_handler(_: Request, exc: Exception) -> JSONResponse:
-    assert isinstance(exc, StarletteHTTPException)
+    if not isinstance(exc, StarletteHTTPException):  # the handler is registered for this type only
+        raise TypeError(f"unexpected exception type {type(exc).__name__}") from exc
     response = problem(exc.status_code, _reason(exc.status_code), str(exc.detail))
     if exc.headers:
         response.headers.update(exc.headers)

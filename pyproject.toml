@@ -44,8 +44,24 @@ target-version = "py312"
 extend-exclude = ["alembic/versions"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "ASYNC", "RUF", "PT"]
+select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "ASYNC", "RUF", "PT", "S"]
 ignore = ["B008"]  # FastAPI Depends() in defaults
+
+[tool.ruff.lint.per-file-ignores]
+# pytest's assert is the test assertion; production code uses explicit checks (S101),
+# because `python -O` strips asserts.
+"tests/**" = ["S101"]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+
+[tool.coverage.report]
+# Enforced in CI, which runs the full suite against Postgres (`pytest --cov`); plain
+# `uv run pytest` doesn't measure coverage. Set just below the current total.
+fail_under = 96
+show_missing = true
+skip_covered = true
 
 [tool.mypy]
 python_version = "3.12"

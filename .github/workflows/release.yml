@@ -31,6 +31,10 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
+          # uv pin: must equal the Dockerfile uv image (scripts/check_uv_pin.py, CI).
+          version: "0.14.0"
+          checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+          require-checksums: true
           enable-cache: false
       - run: uv sync --locked --no-dev
       - name: Version checks (the tag this version would get; no changelog section needed yet)
@@ -72,6 +76,10 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
+          # uv pin: must equal the Dockerfile uv image (scripts/check_uv_pin.py, CI).
+          version: "0.14.0"
+          checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+          require-checksums: true
           enable-cache: false  # no cache restored into a release
       - run: uv sync --locked --no-dev
       - name: Tag is on main
@@ -151,6 +159,10 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
+          # uv pin: must equal the Dockerfile uv image (scripts/check_uv_pin.py, CI).
+          version: "0.14.0"
+          checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+          require-checksums: true
           enable-cache: false
       - run: uv sync --locked --no-dev
       - name: Create the GitHub release from CHANGELOG.md

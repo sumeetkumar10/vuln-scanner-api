@@ -199,6 +199,7 @@ vuln-scanner-api/
 ├── .github/dependabot.yml         # weekly: docker, docker-compose, github-actions, uv (step 7)
 ├── scripts/release_check.py       # version / changelog / tag checks (milestone 1)
 ├── scripts/live_check.py          # weekly self-scan + live-OSV canary (milestone 2)
+├── scripts/check_uv_pin.py        # Dockerfile uv image == every setup-uv version (CI)
 ├── .github/workflows/image-scan.yml  # Trivy image scan, SARIF; PRs/main/weekly (milestone 2)
 ├── .github/workflows/scorecard.yml   # OpenSSF Scorecard (milestone 2)
 ├── .github/workflows/live-osv.yml    # weekly self-scan + canary, real OSV (milestone 2)
@@ -716,6 +717,24 @@ README badge. No PAT, so Branch-Protection may score partially.
 **Dependabot.** `cooldown: default-days: 7` on every ecosystem (zizmor `dependabot-cooldown`):
 version updates wait a week after a release. Security updates aren't delayed.
 
+**uv pin (one version everywhere).** The Dockerfile's `ghcr.io/astral-sh/uv:X.Y.Z@sha256:…`
+image is the source. Every `astral-sh/setup-uv` step sets `version: "X.Y.Z"`,
+`require-checksums: true` and `checksum:` (SHA-256 of `uv-x86_64-unknown-linux-gnu.tar.gz`;
+all jobs run on ubuntu-latest). `scripts/check_uv_pin.py` (CI step in `lint-type-test`,
+unit-tested in `tests/unit/test_check_uv_pin.py`) fails if any step's version differs from
+the Dockerfile, a step lacks `require-checksums: true` or a checksum, or steps disagree on
+the checksum. A wrong checksum fails setup-uv itself, so CI catches a stale one.
+- **Dependabot updates of the uv image must bump both together.** Dependabot's docker PR
+  changes only the Dockerfile, so its CI fails on the check until the same PR also updates
+  `version` and `checksum` in every setup-uv step (`ci.yml`, `live-osv.yml`,
+  `release.yml`). Take the checksum from the uv release's
+  `uv-x86_64-unknown-linux-gnu.tar.gz.sha256` and confirm it matches the `sha256` for that
+  version and platform in `astral-sh/versions` `v1/uv.ndjson` (setup-uv's manifest).
+- **No `[tool.uv] required-version` in `pyproject.toml`** (the check rejects it):
+  Dependabot relocks with its own bundled uv (0.13.7 on 2026-12-21) and fails with
+  `ToolVersionNotSupported` on any mismatch, which would stop its uv updates, security
+  updates included. Local development isn't pinned; any recent uv reads `uv.lock`.
+
 ## Change log
 
 **2026-12-20: changes approved with the plan**
@@ -879,3 +898,12 @@ exceptions; UTF-16 files with a BOM are decoded.
 - `cache-mode` is documented in GitHub's workflow syntax reference
   (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#cache-mode);
   kept (review check). Pins of container tools are checked monthly (review change).
+
+**2026-12-21: uv pin (before 1.0.0rc1)**
+- setup-uv 7.6.0 → 10.4.2 (Dependabot PR #15, reviewed: no breaking change affects us;
+  every workflow sets `enable-cache` explicitly).
+- uv 0.14.0 everywhere: pinned in each setup-uv step with `require-checksums: true` and an
+  explicit checksum (setup-uv 10.4.2 bundles checksums only up to 0.13.12), and kept equal
+  to the Dockerfile image by `scripts/check_uv_pin.py`.
+- Planned `required-version` in `pyproject.toml` dropped: it breaks Dependabot's uv
+  updates (review decision).

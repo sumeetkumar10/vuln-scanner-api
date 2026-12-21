@@ -48,6 +48,8 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   (SARIF to code scanning; fails on fixable HIGH/CRITICAL), OpenSSF Scorecard, and a weekly
   self-scan of our own dependencies plus a live-OSV canary. Workflows start from read-only
   permissions; actions are pinned by SHA; Dependabot waits 7 days before version updates.
+- uv is pinned to one version in the image and in CI, and CI installs it only with a
+  verified SHA-256 checksum.
 - Production code no longer relies on `assert` for invariants (stripped by `python -O`).
 
 [Unreleased]: https://github.com/sumeetkumar10/vuln-scanner-api/commits/main

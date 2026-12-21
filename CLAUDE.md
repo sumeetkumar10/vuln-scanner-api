@@ -19,8 +19,11 @@ GitHub Actions.
 - Install: `uv sync`
 - Lint/format: `uv run ruff check .` and `uv run ruff format --check .`
 - Types: `uv run mypy app tests scripts`
-- Tests: `uv run pytest`. No test needs a database yet; from step 5 the
-  integration tests need Postgres: `docker compose up -d db`
+- Tests: `uv run pytest`. Integration tests (`tests/integration/`, marker
+  `integration`) need Postgres: `docker compose up -d db`. They use
+  `TEST_DATABASE_URL` (default `vuln_scanner_test`, created automatically) and are
+  skipped if Postgres is down, except in CI (`CI` set), where they fail.
+  Unit tests only: `uv run pytest -m "not integration"`
 - Run app: `docker compose up` (applies migrations on start; API on http://localhost:8000)
 - Migrations (need `docker compose up -d db` first): `uv run alembic upgrade head` /
   `uv run alembic revision --autogenerate -m "..."`

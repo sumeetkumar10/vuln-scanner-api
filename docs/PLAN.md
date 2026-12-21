@@ -32,7 +32,7 @@ Default decisions:
 | 2 | Parsers + registry + unit tests | Merged (PR #2) |
 | 3 | OSV client (retry, pagination, deadline) + respx tests + real OSV fixtures | Merged (PR #3) |
 | 4 | Severity + fixed-version extraction (incl. recommended fix) + tests (synthetic fixtures for CVSS v2 and `affected[].severity`) | In review (`feat/severity`) |
-| 5 | Models + migration 0001 + repositories (incl. `findings.vuln_id` index, `scans.warnings`) | |
+| 5 | Models + migration 0001 + repositories (incl. `findings.vuln_id` index, `scans.warnings`) + Postgres integration tests | In review (`feat/models`) |
 | 6 | Services (OsvService, ScanService) + routers + integration tests | |
 | 7 | Dockerfile hardening, README usage | |
 
@@ -103,9 +103,9 @@ vuln-scanner-api/
 │   ├── clients/
 │   │   ├── osv.py                 # OsvClient: query_batch, get_vuln, get_vulns
 │   │   └── retry.py               # backoff + jitter, Retry-After, Deadline
-│   ├── repositories/              # scan_repository, vuln_cache_repository   (step 5)
+│   ├── repositories/              # scan_repository, vuln_cache_repository; never commit (step 5)
 │   └── db/
-│       ├── base.py                # DeclarativeBase, naming convention
+│       ├── base.py                # DeclarativeBase, naming convention, pg_enum()
 │       ├── session.py             # async engine + sessionmaker
 │       └── models/                # Scan, ScanDependency, Finding, OsvVulnerability (step 5)
 ├── alembic/                       # async env.py; versions/0001_initial.py (step 5)
@@ -124,7 +124,8 @@ vuln-scanner-api/
 │   │   ├── parsers/               # per-parser + registry + base tests
 │   │   ├── clients/               # retry + OSV client tests
 │   │   └── test_*.py              # app, fixtures consistency, (step 4) severity, fixes
-│   └── integration/               # scans API + migrations against Postgres (steps 5–6)
+│   └── integration/               # conftest (test DB), factories, migrations, models,
+│                                  # repositories (step 5); scans API (step 6)
 ├── Dockerfile                     # multi-stage, uv, non-root
 ├── docker-compose.yml             # api + postgres:16 (healthcheck); migrate on start
 ├── .devcontainer/devcontainer.json  # Python 3.12, uv, docker-in-docker, Claude Code extension
@@ -263,6 +264,13 @@ class ManifestParser(Protocol):
 
 ## Data model (PostgreSQL 16, step 5)
 
+- Enums are native PostgreSQL enums storing the lower-case values of the Python StrEnums
+  (`ScanStatus`, `PinStatus`, `Severity`, `SeveritySource`).
+- Constraint names follow `app/db/base.py`; unique keys name every column
+  (`uq_<table>_<col1>_<col2>…`).
+- No separate index on a foreign key that is already the leading column of a unique key:
+  PostgreSQL uses that key for the same lookups.
+
 **scans**
 | column | type | notes |
 |---|---|---|
@@ -282,7 +290,7 @@ class ManifestParser(Protocol):
 | column | type | notes |
 |---|---|---|
 | id | bigint PK | |
-| scan_id | UUID FK → scans ON DELETE CASCADE | index |
+| scan_id | UUID FK → scans ON DELETE CASCADE | served by the unique key below (leading column) |
 | name / normalized_name | text | |
 | version | text null | null if and only if unverifiable |
 | raw_spec | text | e.g. `requests>=2.0`, `^4.17.0` |
@@ -290,12 +298,14 @@ class ManifestParser(Protocol):
 | unverifiable_reason | text null | e.g. "version range >=2.0" |
 | is_dev | bool | |
 | | | UNIQUE NULLS NOT DISTINCT (scan_id, normalized_name, version) |
+| | | CHECK `version_iff_pinned`: (pin_status = pinned) = (version IS NOT NULL) |
+| | | CHECK `reason_iff_unverifiable`: (pin_status = unverifiable) = (unverifiable_reason IS NOT NULL) |
 
 **findings**
 | column | type | notes |
 |---|---|---|
 | id | bigint PK | |
-| scan_dependency_id | bigint FK → scan_dependencies ON DELETE CASCADE | index |
+| scan_dependency_id | bigint FK → scan_dependencies ON DELETE CASCADE | served by the unique key below (leading column) |
 | vuln_id | text | the kept ID of the alias group. **Not a foreign key**: findings whose details returned 404 have no cached record |
 | aliases | text[] | other IDs in the group plus CVE etc., as of scan time |
 | summary | text | "details unavailable" for 404s |
@@ -303,7 +313,7 @@ class ManifestParser(Protocol):
 | cvss_score | numeric(3,1) null | |
 | cvss_vector | text null | |
 | cvss_version | text null | "4.0" / "3.1" / "3.0" / "2.0" |
-| severity_source | text | cvss / advisory_label / none / unavailable |
+| severity_source | enum `severity_source` | cvss / advisory_label / none / unavailable |
 | fixed_versions | text[] | |
 | last_affected | text[] | |
 | recommended_fix | text null | smallest fixed version above the installed one, as of scan time |
@@ -318,9 +328,24 @@ class ManifestParser(Protocol):
 | modified | timestamptz | from OSV; compared with querybatch `modified` |
 | withdrawn | timestamptz null | copied from the record for filtering |
 | data | JSONB | full OSV record |
-| fetched_at | timestamptz | |
+| fetched_at | timestamptz | set on every insert or refresh |
 
 Relationships: Scan 1–N ScanDependency 1–N Finding. Findings reference cache rows by ID only.
+Dependencies and findings are loaded ordered by id (insertion order).
+
+**Repositories (step 5)**: they never commit; `ScanService` (step 6) owns the transaction
+(`async with session.begin()`), so a failure can't leave a half-saved scan.
+- `ScanRepository.add(scan)` inserts a scan with its dependencies and findings and returns it
+  **re-read from the database**, loaded exactly like `get_with_findings`. Step 6 builds the POST
+  response from that object, so POST and GET return identical reports.
+- `ScanRepository.get_with_findings(id) -> Scan | None` (selectin loading, ordered by id).
+- `ScanRepository.mark_failed(id, error) -> bool` sets `failed`, the error and `completed_at`.
+- `VulnCacheRepository.get_many(ids)` returns the cached records among `ids`.
+- `VulnCacheRepository.upsert_many(records)`: `INSERT … ON CONFLICT (id) DO UPDATE … WHERE
+  excluded.modified >= osv_vulnerabilities.modified`, so a record is never replaced by an older
+  one. Duplicate ids in one batch keep the newest. A record without an id, or with a missing,
+  invalid or timezone-less `modified` (or an invalid `withdrawn`), is not cached and is logged;
+  the scan still uses it. Statements are chunked at 1000 rows/ids.
 
 ## API shape (report, step 6)
 
@@ -368,6 +393,13 @@ All errors are `application/problem+json`.
 - `uv run pytest`: unit tests always. Integration tests against Postgres from step 5 (Compose
   locally, a service container in CI). The autouse respx fixture fails any request that isn't
   mocked.
+- Integration test database: `TEST_DATABASE_URL` (default `vuln_scanner_test` on the Compose
+  database), created if missing and migrated to head once per session through Alembic (so the
+  migration itself is tested). Each test runs in a transaction that is rolled back.
+  - Postgres unreachable: the integration tests are skipped locally, but fail when `CI` is set.
+  - The upgrade → downgrade → upgrade round trip (plus `alembic check`) runs in its own
+    throwaway database, created and dropped inside that test, so it can't interfere with other
+    tests or depend on their order.
 - Key cases:
   - a paginated querybatch merges its pages
   - a cache hit skips the GET, and a stale `modified` triggers a refetch
@@ -384,7 +416,7 @@ All errors are `application/problem+json`.
   - ranged dependencies are unverifiable and never sent to OSV
   - lockfile v2/v3 accepted, v1 → 422
   - more than 5000 dependencies → 413
-- `alembic upgrade head && alembic downgrade base` runs in CI.
+- CI also runs `alembic upgrade head && alembic check && alembic downgrade base && alembic upgrade head`.
 - Manual: `docker compose up`, then
   `curl -F file=@tests/fixtures/manifests/requirements.txt localhost:8000/api/v1/scans`, then
   GET the returned id. This one calls the real OSV.
@@ -440,3 +472,20 @@ exceptions; UTF-16 files with a BOM are decoded.
 - `recommended_fix` prefers stable releases; a pre-release only if no stable fix is newer or
   the installed version is a pre-release.
 - `FixInfo.warning` (unparseable versions) goes into the persisted scan warnings in step 6.
+
+**2026-12-20: step 5 decisions**
+- Integration tests are skipped locally when Postgres is unreachable and fail when `CI` is set.
+- Repositories never commit; `ScanService` owns the transaction.
+- `ScanRepository.add()` returns the scan re-read from the database; the POST response is built
+  from it, so POST and GET return identical reports.
+- Dropped the separate indexes on `scan_dependencies.scan_id` and `findings.scan_dependency_id`
+  (each is the leading column of a unique key).
+- Unique-key names include every column (`column_0_N_name`).
+- `severity_source` is a PostgreSQL enum instead of free text.
+- `scan_dependencies` CHECK constraints mirror the `ParsedDependency` invariants.
+- The migration round-trip test uses its own throwaway database.
+- `0001` drops its enum types on downgrade (autogenerate leaves them behind).
+- Tests run Alembic with `alembic.ini`, like the CLI. `alembic/env.py` calls `fileConfig(...,
+  disable_existing_loggers=False)` so running migrations doesn't disable the app's loggers
+  (which broke `caplog` tests depending on test order). `alembic.ini` sets
+  `path_separator = os`.

@@ -55,7 +55,23 @@ A milestone's detailed design is added to this file in that milestone's PR.
 
 Later, not yet planned: authentication and rate limiting; background scans (the `status`
 column already allows it); observability; a demo deployment; scan diff (what changed
-between two scans); CycloneDX input and/or output.
+between two scans); CycloneDX input and/or output; PostgreSQL 18 upgrade (below).
+
+**PostgreSQL 18 upgrade (later).** v1 stays on PostgreSQL 16 (supported until November
+2028); Dependabot ignores postgres major updates. When the upgrade is planned:
+- **Data path:** from 18 the official image keeps data under `/var/lib/postgresql/<major>/…`
+  and refuses to start if data is mounted at the old `/var/lib/postgresql/data`
+  (docker-library/postgres#1259). The Compose volume must move to `/var/lib/postgresql`.
+- **Existing data doesn't migrate itself:** a 16 data directory can't be opened by 18.
+  Local volumes need `pg_dump` / restore (simplest for dev data) or `pg_upgrade` (needs
+  both versions); document the steps, or tell users to recreate the volume (`docker
+  compose down -v`) since scans are reproducible from the manifests.
+- **Everything in one PR:** the Compose image and volume path, the CI database (it uses the
+  Compose `db` service, so it follows automatically), the Dependabot ignore rule, and
+  "PostgreSQL 16" in CLAUDE.md, README and this file.
+- **Verify:** migrations round trip and `alembic check` on 18, full integration suite,
+  Compose smoke test, and a dump/restore of a 16 volume with a stored scan that GET
+  still returns byte-identical.
 
 Approved for use in the roadmap (2026-12-21): GHCR, cosign keyless signing, OpenSSF
 Scorecard, Typer (milestone 4), Hypothesis (dev dependency). Not yet approved:

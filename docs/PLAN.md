@@ -46,7 +46,7 @@ A milestone's detailed design is added to this file in that milestone's PR.
 
 | # | Milestone | Scope | Status |
 |---|---|---|---|
-| 1 | v1.0.0 release | `CHANGELOG.md` (Keep a Changelog); a single version source (`pyproject.toml`) with a check that the tag matches it; a `v*` tag workflow that builds and pushes the image to GHCR with provenance and SBOM, signs it keyless with cosign, and creates a GitHub release from the changelog; least-privilege permissions per job | Planned |
+| 1 | v1.0.0 release | `CHANGELOG.md` (Keep a Changelog); a single version source (`pyproject.toml`) with a check that the tag matches it; a `v*` tag workflow that builds and pushes the image to GHCR with provenance and SBOM, signs it keyless with cosign, and creates a GitHub release from the changelog; least-privilege permissions per job | In review (release tooling); releases after milestone 2 |
 | 2 | Security CI | ruff `S` rules, hadolint, Trivy image scan (SARIF upload; fails only on fixable HIGH/CRITICAL), coverage gate just below current coverage, OpenSSF Scorecard (weekly + README badge), every action pinned by SHA, default `permissions: contents: read`, PR concurrency with cancel-in-progress. A separate weekly workflow scans our own dependencies (`uv export` → scan) and runs a live-OSV canary (known PyYAML and Django findings); PR CI stays network-free | Planned |
 | 3 | Review round | Code and security review in a fresh session; `docs/THREAT_MODEL.md`; `SECURITY.md` pointing to GitHub private vulnerability reporting; each fix as its own PR (with a test, per the bug-fix rule) | Planned |
 | 4 | Engine + CLI + Action | (a) Extract the scan engine from the API as a pure refactor: no behaviour change, existing tests pass unchanged. (b) Then a Typer CLI and a GitHub Action with `--fail-on <severity>` and SARIF output | Planned |
@@ -194,7 +194,11 @@ vuln-scanner-api/
 ├── .devcontainer/devcontainer.json  # Python 3.12, uv, docker-in-docker, Claude Code extension
 ├── .github/workflows/ci.yml       # ruff, format, mypy, migrations round-trip, pytest,
 │                                  # Compose smoke test (step 7)
+├── .github/workflows/release.yml  # v* tag → GHCR image, provenance + SBOM, cosign, GitHub
+│                                  # release; manual run = dry run (milestone 1)
 ├── .github/dependabot.yml         # weekly: docker, docker-compose, github-actions, uv (step 7)
+├── scripts/release_check.py       # version / changelog / tag checks (milestone 1)
+├── CHANGELOG.md                   # Keep a Changelog (milestone 1)
 ├── README.md                      # portfolio README (step 7)
 ├── pyproject.toml / uv.lock / alembic.ini / .env.example
 ```
@@ -564,6 +568,77 @@ raw input value.
   `curl -F file=@tests/fixtures/manifests/requirements.txt localhost:8000/api/v1/scans`, then
   GET the returned id. This one calls the real OSV.
 
+## Releases (milestone 1)
+
+**Version source.** `pyproject.toml` `[project] version` is the only place the version is
+written. `app.__version__` reads the installed package metadata; the FastAPI/OpenAPI version
+and the OSV User-Agent use it. Versions are MAJOR.MINOR.PATCH, written as normalized PEP 440
+(pre-release `1.1.0rc1`, tag `v1.1.0rc1`) so the tag check is a plain string comparison.
+
+**Checks that keep it consistent** (`scripts/release_check.py`, unit-tested):
+- `check`, run in CI through `tests/unit/test_release_check.py`: `CHANGELOG.md` follows Keep a
+  Changelog (`[Unreleased]` first; released sections are normalized versions, newest first,
+  dated `YYYY-MM-DD`, not empty; every section has a link definition) and its newest
+  released section is the pyproject version. So a bump and its changelog section land in the
+  same PR. Before the first release only `[Unreleased]` exists, which is valid.
+- CI runs `uv sync --locked`, which fails if `uv.lock` (which records the project version)
+  is out of date with `pyproject.toml`.
+- `tests/unit/test_version.py`: package metadata, `app.version` and `/openapi.json` all
+  equal the pyproject version.
+- `tag <tag> --image <name>`: `check`, plus the tag is exactly `v` + the version and the
+  version has a changelog section. Prints `version`, `prerelease` and `image-tags` for
+  `$GITHUB_OUTPUT`. `--dry-run` skips the section requirement.
+- `notes <version>`: prints that version's changelog section (the release notes).
+
+**Image tags.** A final release gets `X.Y.Z`, `X.Y`, `X` (not for 0.x) and `latest`; a
+pre-, post- or dev release gets only its exact tag. `check` guarantees the released version
+is the newest in the changelog, so `latest` never moves backwards.
+
+**Release workflow** (`.github/workflows/release.yml`). Top-level `permissions: {}`; each job
+asks for what it needs. Actions are pinned by commit SHA. A concurrency group per ref, never
+cancelled. No caches are restored (setup-uv cache, buildx binary cache and build cache are
+all off), so a release can't pick up a poisoned cache. Values reach scripts through `env:`,
+never as `${{ }}` inside `run:`.
+
+Jobs `verify`, `image` and `release` run only on a tag push; `dry-run` runs only on a manual
+run (`workflow_dispatch`).
+
+| Job | Permissions | Steps |
+|---|---|---|
+| `verify` | `contents: read` | Full-history checkout; the tagged commit must be on `main`; `release_check.py tag`. Outputs version, prerelease flag, image name (`ghcr.io/<owner>/<repo>`, lower-cased) and tags. |
+| `image` | `contents: read`, `packages: write`, `id-token: write` | buildx, `linux/amd64`, no cache; `provenance: mode=max`, `sbom: true`; OCI `version` / `revision` labels. Then `cosign sign --yes <image>@<digest>` (keyless, by digest, which also covers the attached attestations) and a self-check: `cosign verify` with this workflow's exact identity (`…/release.yml@refs/tags/vX.Y.Z`) and the GitHub OIDC issuer, and `imagetools inspect` confirming a non-empty SLSA provenance and SPDX SBOM. |
+| `release` | `contents: write` | `gh release create --verify-tag` with the changelog section plus the image reference, digest and the `cosign verify` command; `--prerelease` for pre-releases. |
+| `dry-run` | `contents: read` only | `release_check.py tag v<version> --dry-run`, then the same build with provenance and SBOM generation, not pushed. No registry login, no signing, no release, and no `packages` or `id-token` permission. |
+
+`ci.yml` lints `release.yml` with zizmor (a dev dependency, hash-locked in `uv.lock`;
+offline audits only).
+
+**Dry run.** Use it on the release branch before tagging (Actions → Release → Run workflow).
+With the `v*` tag ruleset a tag can't be deleted, so a failed real run would cost the version
+number. It can't test pushing, signing or the release itself; the release candidate does.
+
+**Release procedure.** Each release is a PR; the tag is pushed after it's merged.
+1. A "Release X.Y.Z" PR: set `[project] version`, `uv lock`, rename `[Unreleased]` to
+   `[X.Y.Z] - <date>`, add a new empty `[Unreleased]`, and update the link definitions
+   (`[Unreleased]: …/compare/vX.Y.Z...HEAD`, `[X.Y.Z]: …/compare/vPREV...vX.Y.Z`, or
+   `…/releases/tag/vX.Y.Z` for the first release).
+2. Dry run on that branch.
+3. Merge, then tag the merge commit on `main` (`git tag vX.Y.Z && git push origin vX.Y.Z`).
+4. Check the run: image pushed, signature and attestations verified, release created.
+
+**v1.0.0: two release PRs**, both after milestone 2 is merged, so the first release has
+passed the full security CI (milestone 2's changes go into the same `[Unreleased]` section).
+1. **Release 1.0.0rc1.** Version `1.0.0rc1`; `[Unreleased]` becomes `[1.0.0rc1] - <date>`.
+   Tag `v1.0.0rc1`. This tests the full publish path: GHCR push (only the `1.0.0rc1` tag;
+   `latest` doesn't move), keyless signing, the workflow's own `cosign verify` and
+   attestation checks, and a GitHub release marked as a pre-release. Then make the GHCR
+   package public and verify the image from outside CI with the README commands.
+2. **Release 1.0.0.** Version `1.0.0`; a `[1.0.0] - <date>` section above `[1.0.0rc1]`
+   listing everything since the last final release (all of v1) plus anything fixed after the
+   candidate; `[1.0.0rc1]` stays as released. Tag `v1.0.0`: tags `1.0.0`, `1.0`, `1`,
+   `latest`.
+If the candidate run fails, fix it in a PR and release `1.0.0rc2`; tags are never reused.
+
 ## Change log
 
 **2026-12-20: changes approved with the plan**
@@ -693,3 +768,19 @@ exceptions; UTF-16 files with a BOM are decoded.
 **2026-12-21: v1.1+ roadmap**
 - Added the [v1.1+ roadmap](#v11-roadmap): six milestones, each its own PR, plus a list of
   later work.
+
+**2026-12-21: milestone 1 (release tooling) decisions**
+- The version stays `0.1.0` in this PR. The version bumps and dated changelog sections come
+  in the release PRs after milestone 2, so 1.0.0 includes milestone 2.
+- Versions must be MAJOR.MINOR.PATCH (normalized PEP 440, no epoch or local part); `1.0`
+  would give duplicate image tags.
+- No `docker/metadata-action`: `release_check.py` computes the tags (one fewer third-party
+  action, and it understands PEP 440 pre-releases).
+- The changelog check runs as a unit test (so it runs in CI and locally); `uv sync --locked`
+  replaces `uv sync --frozen` in CI.
+- `workflow_dispatch` dry run, as a separate job with only `contents: read` (review change).
+- zizmor is a dev dependency (hash-locked in `uv.lock`), not `uvx` (review change); CI lints
+  `release.yml` with it now, every workflow from milestone 2.
+- v1.0.0 is released through two PRs: `1.0.0rc1` (tagged, to test the full publish path),
+  then `1.0.0` (review change).
+- `app/main.py` used a hard-coded `"0.1.0"`; it now uses `app.__version__`.

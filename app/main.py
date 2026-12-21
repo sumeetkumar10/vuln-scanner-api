@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 
+from app import __version__
 from app.api.middleware import BodySizeLimitMiddleware
 from app.api.v1.router import api_router
 from app.core.config import Settings, get_settings
@@ -41,7 +42,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await app.state.http_client.aclose()
             await engine.dispose()
 
-    app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title=settings.app_name, version=__version__, lifespan=lifespan)
     app.state.settings = settings
     register_exception_handlers(app)
     app.add_middleware(

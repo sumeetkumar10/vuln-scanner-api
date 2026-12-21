@@ -276,6 +276,33 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy app tests scr
 - The image has a `HEALTHCHECK` and no `Server` header. Migrations run in a separate one-shot
   container, so the API starts only after they succeed.
 
+## Releases
+
+Starting with v1.0.0, every `v*` tag on `main` publishes a container image to the GitHub
+Container Registry and creates a [GitHub release](https://github.com/sumeetkumar10/vuln-scanner-api/releases)
+with the notes from [CHANGELOG.md](CHANGELOG.md). The release workflow is
+[.github/workflows/release.yml](.github/workflows/release.yml).
+
+```bash
+docker pull ghcr.io/sumeetkumar10/vuln-scanner-api:1.0.0
+```
+
+Each image is signed keyless with [cosign](https://docs.sigstore.dev/) (the signing identity
+is the release workflow itself), and carries a BuildKit SLSA provenance attestation and an
+SPDX SBOM. Verify by digest (the digest is in the release notes):
+
+```bash
+IMAGE=ghcr.io/sumeetkumar10/vuln-scanner-api@sha256:<digest>
+cosign verify "$IMAGE" \
+  --certificate-identity-regexp '^https://github\.com/sumeetkumar10/vuln-scanner-api/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+docker buildx imagetools inspect "$IMAGE" --format '{{ json .Provenance.SLSA }}'
+docker buildx imagetools inspect "$IMAGE" --format '{{ json .SBOM.SPDX }}'
+```
+
+The version lives only in `pyproject.toml`; CI fails if `CHANGELOG.md` or `uv.lock`
+disagree with it, and the release workflow refuses a tag that isn't `v` + that version.
+
 ## Limitations
 
 - **Scans are synchronous.** The POST waits for OSV, which can take seconds for large

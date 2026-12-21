@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version
+numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (MAJOR.MINOR.PATCH),
+written as [PEP 440](https://peps.python.org/pep-0440/) versions so that a release tag is
+exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.1.0rc1`).
+
+## [Unreleased]
+
+### Added
+
+- `POST /api/v1/scans` scans an uploaded `requirements.txt`, `package.json` or
+  `package-lock.json` (v2/v3) against [OSV.dev](https://osv.dev) and returns a per-package
+  report; `GET /api/v1/scans/{id}` returns the same report byte for byte.
+- Dependencies without an exact pin (ranges, wildcards, bare names, git/URL/file sources)
+  are reported as unverifiable with a reason and are never sent to OSV.
+- Severity from the package's `affected[].severity`, then CVSS v4 / v3.x / v2 vectors, then
+  the advisory's own label, otherwise `unknown`. Counts per severity, including `none`.
+- Findings are deduplicated per package by alias group (GHSA / PYSEC / CVE); the kept
+  finding has the highest severity and the union of the group's fixed versions.
+- Fix information per finding (`recommended_fix`, tri-state `fix_available`) and per package
+  (`recommended_version`, `major_upgrade`, `unresolved_findings`), with npm's 0.x caret rule.
+- Scans, findings and parser warnings are stored in PostgreSQL 16 (SQLAlchemy 2.0 async,
+  Alembic migrations); severity and fixes are copied onto findings so past reports stay
+  reproducible.
+- OSV records are cached in PostgreSQL and checked against OSV's `modified` timestamp.
+- OSV client with retries, jittered backoff, `Retry-After`, querybatch pagination, bounded
+  concurrency and one overall deadline per scan (`OSV_TOTAL_TIMEOUT`).
+- Errors as `application/problem+json`; configuration through environment variables.
+- Docker image and Docker Compose stack, with migrations in a one-shot container.
+- Release tooling: this changelog, `scripts/release_check.py` (the tag must match
+  `pyproject.toml`), and a tag-triggered workflow that publishes the image to GHCR with
+  provenance and an SBOM, signs it keyless with cosign and creates a GitHub release.
+
+### Security
+
+- A finding whose advisory details can't be fetched is kept with severity `unknown`, never
+  dropped; withdrawn advisories are skipped and listed in a warning.
+- Request bodies are limited by `Content-Length` and, for chunked uploads, by counting
+  bytes as they arrive; scans are capped at 5000 dependencies.
+- The container runs as an unprivileged user (uid 10001) with code owned by root; in
+  Compose it has a read-only root filesystem, all capabilities dropped and
+  `no-new-privileges`. Base images are pinned by digest.
+- Tests never touch the network; OSV fixtures are frozen snapshots.
+
+[Unreleased]: https://github.com/sumeetkumar10/vuln-scanner-api/commits/main

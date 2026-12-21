@@ -5,11 +5,16 @@ updates:
     directory: /
     schedule:
       interval: weekly
-  # postgres image in docker-compose.yml.
+  # postgres image in docker-compose.yml (also the CI test database).
   - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Stay on PostgreSQL 16; digest and minor updates still come through. A major
+      # upgrade is a planned step (data path change in 18+, dump/restore or pg_upgrade).
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

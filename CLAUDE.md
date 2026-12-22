@@ -73,6 +73,8 @@ GitHub Actions.
 
 - Ask before downloading anything over ~10 MB, adding a new dependency, or
   calling external services beyond the approved plan.
+- Versions pinned by hand (images, tools, actions) must be at least 7 days old, matching
+  the Dependabot cooldown, unless I approve an exception.
 - Never commit .env, secrets, tokens or real customer data.
 - This is clean-room work: no code, designs or data from my employer.
 - Ask before deleting files outside what the current step changes.

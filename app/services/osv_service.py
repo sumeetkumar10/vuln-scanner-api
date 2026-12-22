@@ -1,6 +1,7 @@
 """Find the OSV vulnerabilities for pinned dependencies, through the Postgres detail cache.
 
-1. ``query_batch`` lists (id, modified) per dependency.
+1. ``query_batch`` lists (id, modified) per dependency. PyPI local versions are asked
+   about as their public version (``query_version``).
 2. Cache lookup: a cached record is used if its ``modified`` is at least the one
    querybatch returned; otherwise (or if missing) it is fetched with ``get_vulns``.
 3. Fetched records are upserted into the cache (withdrawn ones too).
@@ -23,6 +24,7 @@ from app.clients.osv import OsvClient, OsvQuery
 from app.core.types import JsonObject
 from app.parsers.base import ParsedDependency
 from app.repositories.vuln_cache_repository import VulnCacheRepository
+from app.services.osv_record import query_version
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +102,11 @@ class OsvService:
 def _query(dep: ParsedDependency) -> OsvQuery:
     if dep.version is None:  # pragma: no cover - callers pass pinned dependencies only
         raise ValueError(f"{dep.name} is not pinned; unverifiable dependencies are never queried")
-    return OsvQuery(ecosystem=dep.ecosystem.value, name=dep.normalized_name, version=dep.version)
+    return OsvQuery(
+        ecosystem=dep.ecosystem.value,
+        name=dep.normalized_name,
+        version=query_version(dep.ecosystem, dep.version),
+    )
 
 
 def _newer(a: datetime, b: datetime) -> bool:

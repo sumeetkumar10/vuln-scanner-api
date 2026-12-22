@@ -1,6 +1,7 @@
 """ScanService / OsvService behaviour that is easier to drive below the HTTP layer."""
 
 import asyncio
+import math
 import uuid
 from collections.abc import AsyncIterator, Sequence
 
@@ -12,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.clients.osv import OsvClient, OsvQuery, VulnDetails, VulnRef
 from app.clients.retry import Deadline
 from app.core.config import Settings
-from app.core.types import ScanStatus
+from app.core.types import JsonObject, ScanStatus
 from app.db.models import Scan
 from app.parsers.base import ParsedDependency
 from app.parsers.registry import default_registry
@@ -201,3 +202,58 @@ async def test_no_pinned_dependencies_means_no_osv_calls(
     result = await OsvService(client, sessions).find_vulns([])
     assert (result.vuln_ids, client.deadlines) == ([], [])
     assert not osv_mock.querybatch.called
+
+
+def _advisory(vuln_id: str, name: str) -> JsonObject:
+    events = [{"introduced": "0"}, {"last_affected": "2.6.0"}]
+    return {
+        "id": vuln_id,
+        "modified": "2026-01-01T00:00:00Z",
+        "affected": [
+            {
+                "package": {"ecosystem": "PyPI", "name": name},
+                "ranges": [{"type": "ECOSYSTEM", "events": events}],
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("batch_size", [1, 2, 3, 1000])
+async def test_builds_of_one_version_each_get_their_own_findings(
+    http: httpx.AsyncClient,
+    settings: Settings,
+    sessions: async_sessionmaker[AsyncSession],
+    osv_mock: OsvMock,
+    batch_size: int,
+) -> None:
+    """Three builds send the same query; other packages in between expose a wrong mapping."""
+    osv_mock.add("PyPI", "torch", "2.6.0", _advisory("GHSA-torch", "torch"))
+    osv_mock.add("PyPI", "alpha", "1.0", _advisory("GHSA-alpha", "alpha"))
+    osv_mock.add("PyPI", "beta", "1.0", _advisory("GHSA-beta", "beta"))
+    small = settings.model_copy(update={"osv_batch_size": batch_size})
+    service = ScanService(sessions, OsvService(OsvClient(http, small), sessions), small)
+    content = (
+        b"torch==2.6.0+cu118\nalpha==1.0\ntorch==2.6.0+cpu\nclean==1.0\nbeta==1.0\ntorch==2.6.0\n"
+    )
+
+    report = await service.create_scan(content, filename="requirements.txt")
+
+    assert osv_mock.queries == [
+        ("PyPI", "torch", "2.6.0"),
+        ("PyPI", "alpha", "1.0"),
+        ("PyPI", "torch", "2.6.0"),
+        ("PyPI", "clean", "1.0"),
+        ("PyPI", "beta", "1.0"),
+        ("PyPI", "torch", "2.6.0"),
+    ]
+    assert osv_mock.querybatch.call_count == math.ceil(6 / batch_size)
+    found = {(p.name, p.version): [f.id for f in p.findings] for p in report.packages}
+    assert len(report.packages) == 6
+    assert found == {
+        ("torch", "2.6.0+cu118"): ["GHSA-torch"],
+        ("torch", "2.6.0+cpu"): ["GHSA-torch"],
+        ("torch", "2.6.0"): ["GHSA-torch"],
+        ("alpha", "1.0"): ["GHSA-alpha"],
+        ("beta", "1.0"): ["GHSA-beta"],
+        ("clean", "1.0"): [],
+    }

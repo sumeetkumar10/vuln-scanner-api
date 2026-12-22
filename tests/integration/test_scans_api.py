@@ -314,6 +314,52 @@ async def test_no_matching_affected_entry_reports_fix_unknown(
     ]
 
 
+# ------------------------------------------------------------------ local versions
+
+
+@pytest.mark.parametrize(
+    ("pin", "installed", "queried"),
+    [
+        ("==2.6.0+cu118", "2.6.0+cu118", "2.6.0"),
+        ("===2.6.0+cu118", "2.6.0+cu118", "2.6.0"),
+        ("==2.6.0+CU.118", "2.6.0+CU.118", "2.6.0"),
+        ("==1!2.6.0+cu118", "1!2.6.0+cu118", "1!2.6.0"),
+    ],
+)
+async def test_local_version_is_checked_as_its_public_version(
+    api: httpx.AsyncClient, osv_mock: OsvMock, pin: str, installed: str, queried: str
+) -> None:
+    """OSV sorts 2.6.0+cu118 above 2.6.0, so it misses advisories ending at 2.6.0."""
+    advisory = _record("GHSA-aaaa-aaaa-aaaa", [], [{"last_affected": queried}])
+    osv_mock.add("PyPI", "pkg", queried, advisory)
+
+    body = (await _post(api, f"pkg{pin}\n".encode())).json()
+
+    assert osv_mock.queries == [("PyPI", "pkg", queried)]
+    package = _package(body, "pkg")
+    assert package["version"] == installed  # reported as written
+    assert [f["id"] for f in package["findings"]] == ["GHSA-aaaa-aaaa-aaaa"]
+    assert body["summary"]["vulnerable_packages"] == 1
+    assert (await api.get(f"{SCANS}/{body['id']}")).json() == body
+
+
+async def test_non_pep440_version_with_plus_is_sent_unchanged(
+    api: httpx.AsyncClient, osv_mock: OsvMock
+) -> None:
+    body = (await _post(api, b"pkg===foo+bar\n")).json()
+    assert osv_mock.queries == [("PyPI", "pkg", "foo+bar")]
+    assert _package(body, "pkg")["version"] == "foo+bar"
+
+
+async def test_npm_build_metadata_is_sent_unchanged(
+    api: httpx.AsyncClient, osv_mock: OsvMock
+) -> None:
+    content = b'{"dependencies": {"pkg": "1.2.3+build.5"}}'
+    body = (await _post(api, content, "package.json")).json()
+    assert osv_mock.queries == [("npm", "pkg", "1.2.3+build.5")]
+    assert _package(body, "pkg")["version"] == "1.2.3+build.5"
+
+
 # ------------------------------------------------------------------ failures
 
 

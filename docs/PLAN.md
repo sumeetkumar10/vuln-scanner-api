@@ -156,6 +156,7 @@ vuln-scanner-api/
 │   │   ├── base.py                # ManifestParser, ParsedDependency, decode, dedupe
 │   │   ├── registry.py            # ParserRegistry, detection, default_registry
 │   │   ├── npm.py                 # npm version helpers
+│   │   ├── npm_workspaces.py      # which linked folders are the project's own (milestone 3)
 │   │   ├── requirements_txt.py    # PyPI
 │   │   ├── pip_options.py         # options on requirements.txt lines (milestone 3)
 │   │   ├── package_json.py        # npm manifest (ranges ⇒ mostly unverifiable)
@@ -254,12 +255,24 @@ class ManifestParser(Protocol):
     `npm:` and other non-registry specs.
   - Sections read: `dependencies`, `optionalDependencies` and `peerDependencies` (runtime), and
     `devDependencies` (dev).
-- **package-lock.json v2/v3:** registry entries in the `packages` map.
+- **package-lock.json v2/v3:** entries in the `packages` map. Each one gives a dependency, a
+  warning or a 422, except the root `""` and the project's workspaces.
   - Name: the entry's `name` field wins over the `node_modules/` path segment (aliased
     installs), but only for entries under `node_modules/`.
-  - Skipped: the root `""`, `link: true` entries and workspace folders.
+  - Links (`link` is exactly `true`): skipped only if the folder matches the root's `workspaces`
+    patterns (`npm_workspaces.py`); any other linked folder is unverifiable, under the target's
+    `name` if it has one. Patterns support plain paths, `*`, `?`, `**` and `!`. Anything
+    else, or a pattern, path or total matching cost over the limits, means the link is reported,
+    with one warning per scan that some workspaces' dependencies weren't checked. A pattern after
+    a `!` pattern also gives the warning, because npm lets it add folders back and we don't.
+  - Declared but not installed: `dependencies`, `optionalDependencies` and `devDependencies` of
+    the root and workspaces are looked up like npm does (the folder's own `node_modules`, then
+    each parent's, by key, so aliases use their own name). Not found → unverifiable. Peer
+    dependencies aren't checked, because npm may leave them out.
+  - Warning: a folder that is neither a workspace nor a link target, or an entry without a name.
+    An entry that isn't an object → 422.
   - `devOptional` counts as runtime.
-  - Unverifiable: `git+` / `file:` resolved sources and non-semver versions.
+  - Unverifiable: `git+` / `file:` resolved sources, and missing or non-semver versions.
   - **lockfileVersion 1 is rejected with 422** ("regenerate with npm 7 or newer").
 - npm names stay exactly as written (OSV is case-sensitive for npm).
 
@@ -929,3 +942,10 @@ exceptions; UTF-16 files with a BOM are decoded.
   - Accepted limit: an advisory whose own range uses a local version could be missed. PyPI
     doesn't accept uploads with local versions, so such ranges should be rare.
   - A vendor build that backports a fix is still reported as affected.
+- `package-lock.json` entries are never dropped silently. npm stores workspaces and `file:` folders
+  alike (`link: true`), and an `overrides` entry leaves no `file:` spec, so workspaces are
+  recognised by the root's `workspaces` patterns. When unsure, the link is reported.
+  - Matching cost is limited by counting steps, not time, so a report doesn't depend on the machine.
+  - Accepted limits: missing dependencies of installed packages aren't checked. Projects using
+    unsupported patterns such as `{apps,libs}/*` see their own workspaces as unverifiable, those
+    packages' declared dependencies aren't checked, and the scan has a warning.

@@ -52,15 +52,23 @@ class ParserRegistry:
     def parse(
         self, content: bytes, *, filename: str | None = None, format_name: str | None = None
     ) -> ParsedManifest:
-        """Decode, detect (unless ``format_name`` is given), parse and dedupe."""
+        """Decode, detect (unless ``format_name`` is given), parse and dedupe.
+
+        A manifest without any dependency gets a warning, so it can't pass for a clean scan.
+        """
         text = decode_manifest(content)
         parser = self.get(format_name) if format_name else self.detect(filename, text)
         manifest = parser.parse(text)
+        warnings = list(manifest.warnings)
+        if not manifest.dependencies:
+            warnings.append(
+                f"no dependencies found in this {manifest.format_name}, so nothing was checked"
+            )
         return ParsedManifest(
             format_name=manifest.format_name,
             ecosystem=manifest.ecosystem,
             dependencies=dedupe(manifest.dependencies),
-            warnings=manifest.warnings,
+            warnings=warnings,
         )
 
 

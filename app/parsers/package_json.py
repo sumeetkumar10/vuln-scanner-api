@@ -2,7 +2,8 @@
 
 package.json declares ranges, so most entries are unverifiable; only exact
 versions (``1.2.3``, ``v1.2.3``, ``=1.2.3``) are pinned. Upload package-lock.json
-for a full, verifiable scan.
+for a full, verifiable scan. A lockfile read as package.json would look empty, so it is
+rejected.
 """
 
 from app.core.errors import ManifestParseError
@@ -31,6 +32,12 @@ class PackageJsonParser:
 
     def parse(self, text: str) -> ParsedManifest:
         data = load_json_object(text, "package.json")
+        if "lockfileVersion" in data:
+            raise ManifestParseError(
+                "this is a package-lock.json (it has 'lockfileVersion'), not a package.json. "
+                "Submit it with format=package-lock.json, or name the file package-lock.json "
+                "and leave out format."
+            )
         dependencies: list[ParsedDependency] = []
         for section, is_dev in SECTIONS:
             entries = data.get(section)

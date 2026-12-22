@@ -26,6 +26,10 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   installed are now reported as unverifiable; the project's own workspaces are still left out. An
   entry that isn't an object is rejected with 422. A warning says when some workspaces couldn't be
   identified, so their declared dependencies weren't checked.
+- A `package-lock.json` sent as `package.json` no longer looks like a clean scan with 0 packages. It
+  is rejected with 422 and a message saying how to submit it.
+- A manifest with no dependencies, such as `{}` or an empty `requirements.txt`, now gets a warning
+  that nothing was checked. The scan still completes.
 
 ### Security
 

@@ -235,6 +235,9 @@ class ManifestParser(Protocol):
   - decodes UTF-8 (BOM optional) or UTF-16 with a BOM; anything else is 422
   - detects the format by filename, then by content; an explicit `format` overrides both
   - parses, then deduplicates
+  - adds one warning, after the parser's own, if there are no dependencies at all: nothing was
+    checked. It is added here so that every format gets it. Unverifiable dependencies count as
+    dependencies.
 - **Deduplication:** the key is `(normalized_name, version)`, with empty versions equal. The
   first occurrence is kept, except that a package that is a runtime dependency anywhere keeps
   `is_dev=False`.
@@ -255,6 +258,8 @@ class ManifestParser(Protocol):
     `npm:` and other non-registry specs.
   - Sections read: `dependencies`, `optionalDependencies` and `peerDependencies` (runtime), and
     `devDependencies` (dev).
+  - `lockfileVersion` present → 422: it is a package-lock.json, and the message says how to submit
+    it.
 - **package-lock.json v2/v3:** entries in the `packages` map. Each one gives a dependency, a
   warning or a 422, except the root `""` and the project's workspaces.
   - Name: the entry's `name` field wins over the `node_modules/` path segment (aliased
@@ -512,7 +517,7 @@ ScanReport { id, status, error, filename, format, ecosystem, created_at, complet
 |---|---|
 | 413 | request body over `MAX_UPLOAD_BYTES` + `MULTIPART_OVERHEAD_BYTES` (64 KiB): by `Content-Length` before the body is read, or for chunked uploads as soon as the bytes received pass it; an uploaded file over `MAX_UPLOAD_BYTES`; or more than `MAX_DEPENDENCIES_PER_SCAN` (5000) dependencies after dedupe |
 | 415 | unknown format, or a `format` the registry doesn't know |
-| 422 | malformed content, an undecodable file, package-lock v1, or an invalid request (no file, scan id not a UUID) |
+| 422 | malformed content, an undecodable file, package-lock v1, a package-lock.json sent as package.json, or an invalid request (no file, scan id not a UUID) |
 | 404 | unknown scan id (or unknown route) |
 | 500 | unexpected error after the scan was saved; the scan is `failed`; body carries `scan_id` |
 | 502 | OSV unavailable, or the overall deadline passed; the scan is `failed`; body carries `scan_id` |
@@ -574,7 +579,8 @@ raw input value.
     warning; lodash.trim → `fix_available` false; a stable fix is preferred over a smaller
     pre-release unless the installed version is a pre-release
   - ranged dependencies are unverifiable and never sent to OSV
-  - lockfile v2/v3 accepted, v1 → 422
+  - lockfile v2/v3 accepted, v1 → 422; a lockfile sent as package.json → 422
+  - a manifest with no dependencies completes, with a warning in POST and GET
   - more than 5000 dependencies → 413; the limit counts after dedupe and is inclusive
   - Content-Length over the limit (+ 64 KiB allowance) → 413 before parsing; a file exactly
     at the limit is accepted; a file over it within the allowance → 413 from the file check
@@ -949,3 +955,6 @@ exceptions; UTF-16 files with a BOM are decoded.
   - Accepted limits: missing dependencies of installed packages aren't checked. Projects using
     unsupported patterns such as `{apps,libs}/*` see their own workspaces as unverifiable, those
     packages' declared dependencies aren't checked, and the scan has a warning.
+- A lockfile sent as `package.json` is rejected instead of being parsed as a lockfile, so the format
+  never changes silently. A manifest with no dependencies isn't an error, because a project may
+  really have none; the scan completes with a warning.

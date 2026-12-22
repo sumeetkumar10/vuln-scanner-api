@@ -92,6 +92,16 @@ def test_invalid(text: str, message: str) -> None:
         parser.parse(text)
 
 
+@pytest.mark.parametrize("version", ["1", "2", "3", "null"])
+def test_lockfile_is_rejected_with_how_to_submit_it(version: str) -> None:
+    # "dependencies" as in a v1/v2 lockfile: this message must win over the version spec error.
+    text = f'{{"lockfileVersion": {version}, "dependencies": {{"a": {{"version": "1.0.0"}}}}}}'
+    with pytest.raises(ManifestParseError) as excinfo:
+        parser.parse(text)
+    assert "this is a package-lock.json" in excinfo.value.detail
+    assert "format=package-lock.json" in excinfo.value.detail
+
+
 def test_no_dependencies() -> None:
     assert parser.parse('{"name": "x"}').dependencies == []
 

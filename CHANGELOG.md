@@ -9,6 +9,8 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
 
 ## [Unreleased]
 
+## [1.0.0rc1] - 2026-12-22
+
 ### Added
 
 - `POST /api/v1/scans` scans an uploaded `requirements.txt`, `package.json` or
@@ -52,4 +54,5 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   verified SHA-256 checksum.
 - Production code no longer relies on `assert` for invariants (stripped by `python -O`).
 
-[Unreleased]: https://github.com/sumeetkumar10/vuln-scanner-api/commits/main
+[Unreleased]: https://github.com/sumeetkumar10/vuln-scanner-api/compare/v1.0.0rc1...HEAD
+[1.0.0rc1]: https://github.com/sumeetkumar10/vuln-scanner-api/releases/tag/v1.0.0rc1

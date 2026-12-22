@@ -204,6 +204,8 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
 - A dependency without an exact pin is reported as `unverifiable` with a reason, and is
   never sent to OSV. This covers ranges (`celery>=5.3`, `^4.17.0`), wildcards, bare names,
   and git, URL or file sources.
+- In `package-lock.json`, a local folder that isn't one of the project's workspaces is reported as
+  unverifiable, and so is a dependency that is declared but not installed.
 - Guessing "probably the latest version" would make the scanner report whatever happens to
   be true today, not what is actually installed.
 
@@ -336,6 +338,10 @@ disagree with it, and the release workflow refuses a tag that isn't `v` + that v
   - Findings without a confirmed fix are counted in `unresolved_findings`, not hidden.
 - **Ecosystems:** PyPI and npm only. `package-lock.json` v1 is rejected; regenerate it with
   npm 7 or newer. Transitive dependencies are only seen through lockfiles.
+- **npm workspaces** are recognised by plain paths, `*`, `?`, `**` and `!` in `workspaces`. With
+  other patterns, such as `{apps,libs}/*`, or very large pattern lists, the project's own packages
+  can show up as unverifiable and their declared dependencies aren't checked. The report then has
+  a warning.
 - **PyPI local versions are checked as their public version.** `torch==2.6.0+cu118` is looked
   up as `2.6.0`, so a vendor build that already contains a fix may still show the finding.
 - **No authentication or rate limiting.** Don't expose the API publicly as is.

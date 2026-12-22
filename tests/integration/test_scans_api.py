@@ -1,6 +1,7 @@
 """End-to-end: POST/GET /api/v1/scans against Postgres, with OSV faked from frozen fixtures."""
 
 import asyncio
+import json
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -168,6 +169,38 @@ async def test_package_lock_end_to_end(api: httpx.AsyncClient, osv_mock: OsvMock
     # The aliased install ("old-lodash" → name: lodash) is queried as lodash.
     assert ("npm", "lodash", "4.17.11") in osv_mock.queries
     assert all(q[0] == "npm" for q in osv_mock.queries)
+
+
+async def test_file_and_registry_copies_of_a_package_are_both_reported(
+    api: httpx.AsyncClient, osv_mock: OsvMock
+) -> None:
+    lock = {
+        "lockfileVersion": 3,
+        "packages": {
+            "": {
+                "workspaces": ["packages/*"],
+                "dependencies": {"lodash": "file:vendor/lodash", "gone": "^1.0.0"},
+            },
+            "node_modules/lodash": {"resolved": "vendor/lodash", "link": True},
+            "node_modules/ui": {"resolved": "packages/ui", "link": True},
+            "packages/ui": {"dependencies": {"lodash": "^4.17.0"}},
+            "packages/ui/node_modules/lodash": {"version": "4.17.20"},
+            "vendor/lodash": {"version": "4.17.20"},
+        },
+    }
+
+    body = (await _post(api, json.dumps(lock).encode(), "package-lock.json")).json()
+
+    assert osv_mock.queries == [("npm", "lodash", "4.17.20")]  # the registry copy only
+    packages = {(p["name"], p["version"]): p for p in body["packages"]}
+    assert set(packages) == {("lodash", None), ("lodash", "4.17.20"), ("gone", None)}
+    assert packages["lodash", None]["unverifiable_reason"] == "non-registry source (file)"
+    assert packages["lodash", None]["findings"] == []
+    assert len(packages["lodash", "4.17.20"]["findings"]) == 4
+    assert body["summary"]["total_packages"] == 3
+    assert body["summary"]["unverifiable_packages"] == 2
+    assert body["summary"]["vulnerable_packages"] == 1
+    assert (await api.get(f"{SCANS}/{body['id']}")).json() == body
 
 
 # ------------------------------------------------------------------ cache

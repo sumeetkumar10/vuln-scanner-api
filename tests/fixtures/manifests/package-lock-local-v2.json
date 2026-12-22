@@ -1,0 +1,105 @@
+{
+  "name": "local-app",
+  "version": "1.0.0",
+  "lockfileVersion": 2,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "local-app",
+      "version": "1.0.0",
+      "workspaces": [
+        "packages/*"
+      ],
+      "dependencies": {
+        "alias": "file:vendor/inner",
+        "lodash": "file:vendor/lodash",
+        "tarball": "file:vendor/tarball-1.2.0.tgz"
+      },
+      "devDependencies": {
+        "no-version": "file:vendor/no-version"
+      }
+    },
+    "node_modules/@acme/ui": {
+      "resolved": "packages/ui",
+      "link": true
+    },
+    "node_modules/alias": {
+      "resolved": "vendor/inner",
+      "link": true
+    },
+    "node_modules/inner": {
+      "resolved": "vendor/inner",
+      "link": true
+    },
+    "node_modules/lodash": {
+      "resolved": "vendor/lodash",
+      "link": true
+    },
+    "node_modules/no-version": {
+      "resolved": "vendor/no-version",
+      "link": true
+    },
+    "node_modules/tarball": {
+      "version": "1.2.0",
+      "resolved": "file:vendor/tarball-1.2.0.tgz",
+      "integrity": "sha512-LpsZI/vRyK3yHS+YUOLAhQ/fPxOwYwRDnzYxoYtT8miNV2dILJWWXUWgFzLAts+fOumc1KlkraZFajCikhn1Ow=="
+    },
+    "node_modules/web": {
+      "resolved": "packages/web",
+      "link": true
+    },
+    "packages/ui": {
+      "name": "@acme/ui",
+      "version": "1.0.0",
+      "dependencies": {
+        "inner": "file:../../vendor/inner"
+      }
+    },
+    "packages/web": {
+      "version": "1.0.0",
+      "dependencies": {
+        "@acme/ui": "^1.0.0"
+      }
+    },
+    "vendor/inner": {
+      "name": "inner",
+      "version": "1.0.0"
+    },
+    "vendor/lodash": {
+      "version": "4.17.20"
+    },
+    "vendor/no-version": {
+      "dev": true
+    }
+  },
+  "dependencies": {
+    "@acme/ui": {
+      "version": "file:packages/ui",
+      "requires": {
+        "inner": "file:../../vendor/inner"
+      }
+    },
+    "alias": {
+      "version": "file:vendor/inner"
+    },
+    "inner": {
+      "version": "file:vendor/inner"
+    },
+    "lodash": {
+      "version": "file:vendor/lodash"
+    },
+    "no-version": {
+      "version": "file:vendor/no-version"
+    },
+    "tarball": {
+      "version": "file:vendor/tarball-1.2.0.tgz",
+      "integrity": "sha512-LpsZI/vRyK3yHS+YUOLAhQ/fPxOwYwRDnzYxoYtT8miNV2dILJWWXUWgFzLAts+fOumc1KlkraZFajCikhn1Ow=="
+    },
+    "web": {
+      "version": "file:packages/web",
+      "requires": {
+        "@acme/ui": "^1.0.0"
+      }
+    }
+  }
+}

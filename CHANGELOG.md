@@ -21,6 +21,11 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
 - PyPI versions with a local part, such as `torch==2.6.0+cu118`, no longer miss advisories whose
   last affected version is `2.6.0`. They are now looked up as their public version; the report
   still shows the version as written.
+- `package-lock.json` entries are no longer dropped without a warning. Local folders
+  (`file:vendor/lodash`), entries without a version, and dependencies that are declared but not
+  installed are now reported as unverifiable; the project's own workspaces are still left out. An
+  entry that isn't an object is rejected with 422. A warning says when some workspaces couldn't be
+  identified, so their declared dependencies weren't checked.
 
 ### Security
 

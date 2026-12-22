@@ -9,6 +9,11 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
 
 ## [Unreleased]
 
+### Security
+
+- A long run of whitespace in a `requirements.txt` line no longer blocks the API: comment and
+  option stripping took quadratic time (denial of service with one small upload).
+
 ## [1.0.0rc1] - 2026-12-22
 
 ### Added

@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from app.core.errors import ManifestParseError
@@ -94,6 +96,50 @@ def test_comments_and_continuations() -> None:
         ("other", "2.0", "line 4"),
     ]
     assert deps[0].raw_spec == "pkg==1.0"
+
+
+@pytest.mark.parametrize(
+    ("text", "raw_spec", "version"),
+    [
+        ("pkg==1.0 # c", "pkg==1.0", "1.0"),
+        ("pkg==1.0    # c", "pkg==1.0", "1.0"),
+        ("pkg==1.0\t# c", "pkg==1.0", "1.0"),
+        ("pkg==1.0 \t \t# c # d", "pkg==1.0", "1.0"),
+        ("\t # c\npkg==1.0", "pkg==1.0", "1.0"),
+        ("pkg==1.0 --hash=sha256:a", "pkg==1.0", "1.0"),
+        ("pkg==1.0    --hash=sha256:a", "pkg==1.0", "1.0"),
+        ("pkg==1.0\t--hash=sha256:a", "pkg==1.0", "1.0"),
+        ("pkg==1.0 \t -C \t x=y \t # c", "pkg==1.0", "1.0"),
+        ("pkg \t ==  1.0", "pkg \t ==  1.0", "1.0"),
+        # "#" without whitespace before it belongs to the URL.
+        ("pkg @ https://x.test/a.zip#sha256=ab", "pkg @ https://x.test/a.zip#sha256=ab", None),
+        ("https://x.test/a.zip#egg=pkg \t # c", "https://x.test/a.zip#egg=pkg", None),
+        ("https://x.test/a.zip#egg=pkg  --hash=sha256:a", "https://x.test/a.zip#egg=pkg", None),
+        ("-e git+https://x.test/a#egg=pkg\t# c", "-e git+https://x.test/a#egg=pkg", None),
+        # "-" without whitespace before it belongs to the URL.
+        ("https://x.test/a--b.zip#egg=pkg", "https://x.test/a--b.zip#egg=pkg", None),
+    ],
+)
+def test_comment_and_option_stripping(text: str, raw_spec: str, version: str | None) -> None:
+    [dep] = parser.parse(text).dependencies
+    assert (dep.name, dep.raw_spec, dep.version) == ("pkg", raw_spec, version)
+
+
+def test_long_whitespace_run_in_comment_stripping_is_linear() -> None:
+    # An include line only goes through comment stripping. Quadratic backtracking took
+    # seconds of CPU time here; linear matching takes milliseconds.
+    start = time.process_time()
+    result = parser.parse("-r a" + " " * 30_000 + "b")
+    assert time.process_time() - start < 0.5
+    assert len(result.warnings) == 1
+
+
+def test_long_whitespace_run_in_option_stripping_is_linear() -> None:
+    # A requirement line goes through comment stripping, then option stripping.
+    start = time.process_time()
+    with pytest.raises(ManifestParseError, match="line 1: invalid requirement"):
+        parser.parse("a" + " " * 30_000 + "b")
+    assert time.process_time() - start < 0.5
 
 
 def test_url_fragment_hash_is_not_a_comment() -> None:

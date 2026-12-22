@@ -43,10 +43,14 @@ def _logical_lines(text: str) -> list[_LogicalLine]:
     for number, physical in enumerate(text.splitlines(), start=1):
         if not buffer:
             start = number
-        if physical.endswith("\\"):
+        # A comment line never continues, even if it ends in a backslash; it ends any
+        # continuation it appears in.
+        is_comment = physical.lstrip().startswith("#")
+        if physical.endswith("\\") and not is_comment:
             buffer.append(physical[:-1])
             continue
-        buffer.append(physical)
+        # The space keeps "#" a comment when the line before it ends right at its backslash.
+        buffer.append(f" {physical}" if is_comment else physical)
         joined = _COMMENT_RE.sub("", "".join(buffer)).strip()
         buffer = []
         if joined:

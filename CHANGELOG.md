@@ -9,6 +9,12 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
 
 ## [Unreleased]
 
+### Fixed
+
+- A comment line ending in a backslash in `requirements.txt` no longer hides the dependency on the
+  next line, which was missing from the report without a warning. Comment lines now never continue,
+  as in pip.
+
 ### Security
 
 - A long run of whitespace in a `requirements.txt` line no longer blocks the API: comment and

@@ -18,9 +18,11 @@ from app.core.errors import ManifestParseError
 from app.parsers.base import Ecosystem, ParsedDependency, ParsedManifest
 
 # pip: a comment starts at "#" at line start or preceded by whitespace (keeps URL fragments).
-_COMMENT_RE = re.compile(r"(^|\s+)#.*$")
+# One \s, not \s+, here and below: \s+ backtracks quadratically on a long run of whitespace.
+# Callers strip the rest of the run.
+_COMMENT_RE = re.compile(r"(^|\s)#.*$")
 # Per-requirement options (--hash, --config-settings, ...) follow the requirement.
-_LINE_OPTION_RE = re.compile(r"\s+--?[A-Za-z]")
+_LINE_OPTION_RE = re.compile(r"\s--?[A-Za-z]")
 _INCLUDE_RE = re.compile(r"^(-r|--requirement|-c|--constraint)(\s+|=)(?P<path>.+)$")
 _EDITABLE_RE = re.compile(r"^(-e|--editable)(\s+|=)(?P<target>.+)$")
 _EGG_RE = re.compile(r"[#&]egg=(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)")

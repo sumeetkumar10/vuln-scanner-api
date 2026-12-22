@@ -152,6 +152,84 @@ def test_trailing_continuation_at_eof() -> None:
     assert dep.version == "1.0"
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "# built from C:\\src\\\nDjango==3.2.0\n",
+            [("Django", "3.2.0", "line 2")],
+            id="comment",
+        ),
+        pytest.param(
+            "six==1.16.0\n    # via foo \\\nDjango==3.2.0\n",
+            [("six", "1.16.0", "line 1"), ("Django", "3.2.0", "line 3")],
+            id="indented-comment",
+        ),
+        pytest.param(
+            "# built from C:\\src\\\r\nDjango==3.2.0\r\n",
+            [("Django", "3.2.0", "line 2")],
+            id="comment-crlf",
+        ),
+        pytest.param(
+            "six==1.16.0\r\n    # via foo \\\r\nDjango==3.2.0\r\n",
+            [("six", "1.16.0", "line 1"), ("Django", "3.2.0", "line 3")],
+            id="indented-comment-crlf",
+        ),
+        pytest.param(
+            "six==1.16.0 \\\n    # via foo \\\nDjango==3.2.0\n",
+            [("six", "1.16.0", "line 1"), ("Django", "3.2.0", "line 3")],
+            id="comment-ends-continuation",
+        ),
+        pytest.param(
+            "six==1.16.0\\\n# via foo\\\nDjango==3.2.0\n",
+            [("six", "1.16.0", "line 1"), ("Django", "3.2.0", "line 3")],
+            id="comment-ends-continuation-without-spaces",
+        ),
+        pytest.param(
+            "Django==3.2.0\n# end \\",
+            [("Django", "3.2.0", "line 1")],
+            id="comment-at-eof",
+        ),
+        pytest.param(
+            "Django==3.2.0 \\\n# end \\",
+            [("Django", "3.2.0", "line 1")],
+            id="comment-ends-continuation-at-eof",
+        ),
+    ],
+)
+def test_comment_line_never_continues(text: str, expected: list[tuple[str, str, str]]) -> None:
+    result = parser.parse(text)
+    assert [(d.name, d.version, d.source) for d in result.dependencies] == expected
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "Django\\\n==3.2.0\nsix==1.16.0\n",
+            [("Django", "3.2.0", "line 1"), ("six", "1.16.0", "line 3")],
+            id="requirement",
+        ),
+        pytest.param(
+            "Django==3.2.0 \\\n  --hash=sha256:aa \\\n  --hash=sha256:bb\nsix==1.16.0\n",
+            [("Django", "3.2.0", "line 1"), ("six", "1.16.0", "line 4")],
+            id="hashes",
+        ),
+        # Not a comment line, so it continues and the comment swallows the next line. pip
+        # doesn't install Django from this file either.
+        pytest.param(
+            "six==1.16.0 # note \\\nDjango==3.2.0\n",
+            [("six", "1.16.0", "line 1")],
+            id="trailing-comment",
+        ),
+    ],
+)
+def test_other_lines_still_continue(text: str, expected: list[tuple[str, str, str]]) -> None:
+    deps = parser.parse(text).dependencies
+    assert [(d.name, d.version, d.source) for d in deps] == expected
+
+
 def test_invalid_line_raises_with_line_number() -> None:
     with pytest.raises(ManifestParseError, match=r"line 2: invalid requirement 'not valid!!'"):
         parser.parse("ok==1.0\nnot valid!!\n")

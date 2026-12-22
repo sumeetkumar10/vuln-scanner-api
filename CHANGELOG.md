@@ -14,6 +14,10 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
 - A comment line ending in a backslash in `requirements.txt` no longer hides the dependency on the
   next line, which was missing from the report without a warning. Comment lines now never continue,
   as in pip.
+- Options in `requirements.txt` no longer drop dependencies without a warning. `-rbase.txt`,
+  `--pre -r base.txt`, `-egit+...#egg=name`, shortened long options and options after a requirement
+  are now recognised as in pip, and any option not known to be harmless gives a warning that shows
+  only its name.
 
 ### Security
 

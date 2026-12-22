@@ -1,3 +1,4 @@
+import contextlib
 import time
 
 import pytest
@@ -129,7 +130,7 @@ def test_long_whitespace_run_in_comment_stripping_is_linear() -> None:
     # An include line only goes through comment stripping. Quadratic backtracking took
     # seconds of CPU time here; linear matching takes milliseconds.
     start = time.process_time()
-    result = parser.parse("-r a" + " " * 30_000 + "b")
+    result = parser.parse('-r "a' + " " * 30_000 + 'b"')
     assert time.process_time() - start < 0.5
     assert len(result.warnings) == 1
 
@@ -228,6 +229,150 @@ def test_comment_line_never_continues(text: str, expected: list[tuple[str, str, 
 def test_other_lines_still_continue(text: str, expected: list[tuple[str, str, str]]) -> None:
     deps = parser.parse(text).dependencies
     assert [(d.name, d.version, d.source) for d in deps] == expected
+
+
+BASE = "line 1: skipped include 'base.txt' (only the uploaded file is scanned)"
+CONS = "line 1: skipped include 'cons.txt' (only the uploaded file is scanned)"
+MY_BASE = "line 1: skipped include 'my base.txt' (only the uploaded file is scanned)"
+EXTRA_TEXT = "line 1: ignored extra text after options"
+FOO = "git+https://x.test/a#egg=foo"
+
+
+@pytest.mark.parametrize(
+    ("text", "names", "warnings"),
+    [
+        # Includes: separate, attached and "=" forms, long and short.
+        ("-r base.txt", [], [BASE]),
+        ("-rbase.txt", [], [BASE]),
+        ("-r=base.txt", [], [BASE]),
+        ("--requirement base.txt", [], [BASE]),
+        ("--requirement=base.txt", [], [BASE]),
+        ("-c cons.txt", [], [CONS]),
+        ("-ccons.txt", [], [CONS]),
+        ("-c=cons.txt", [], [CONS]),
+        ("--constraint cons.txt", [], [CONS]),
+        ("--constraint=cons.txt", [], [CONS]),
+        # Editables.
+        (f"-e {FOO}", ["foo"], []),
+        (f"-e{FOO}", ["foo"], []),
+        (f"-e={FOO}", ["foo"], []),
+        (f"--editable {FOO}", ["foo"], []),
+        (f"--editable={FOO}", ["foo"], []),
+        ("-e.", [], ["line 1: skipped editable install without #egg= name"]),
+        # Unambiguous prefixes of long options work in pip; it rejects ambiguous ones.
+        ("--requirem base.txt", [], [BASE]),
+        ("--cons=cons.txt", [], [CONS]),
+        (f"--ed {FOO}", ["foo"], []),
+        ("--req base.txt", [], ["line 1: ignored ambiguous option '--req'"]),
+        ("--con=cons.txt", [], ["line 1: ignored ambiguous option '--con'"]),
+        # Several options on one line.
+        ("--pre -r base.txt", [], [BASE]),
+        ("--index-url https://x.test -r base.txt", [], [BASE]),
+        ("-ihttps://x.test -rbase.txt", [], [BASE]),
+        ("-r base.txt -r cons.txt", [], [BASE, CONS]),
+        (f"-r base.txt -e {FOO}", ["foo"], [BASE]),
+        (f"-e {FOO} -e git+https://x.test/b#egg=bar", ["foo", "bar"], []),
+        # Quotes, tabs and continuations.
+        ('-r "my base.txt"', [], [MY_BASE]),
+        ("--requirement='my base.txt'", [], [MY_BASE]),
+        ("-r my\\ base.txt", [], [MY_BASE]),
+        ("-r\tbase.txt", [], [BASE]),
+        ("--pre\t-r\tbase.txt", [], [BASE]),
+        ("--pre \\\n  -r base.txt", [], [BASE]),
+        ("-r \\\nbase.txt", [], [BASE]),
+        # After a requirement.
+        ("six==1 -r base.txt", ["six"], [BASE]),
+        ("six==1\t-rbase.txt", ["six"], [BASE]),
+        (f"six==1 -e {FOO}", ["six"], ["line 1: ignored editable install after a requirement"]),
+        ("six==1 --hash=sha256:a other==2", ["six"], [EXTRA_TEXT]),
+        # Text that belongs to no option.
+        ("--pre six==1", [], [EXTRA_TEXT]),
+        ("-- six==1", [], [EXTRA_TEXT]),
+        ("-r base.txt six==1 seven==1", [], [BASE, EXTRA_TEXT]),
+        # Malformed options, which pip rejects.
+        ("-r", [], ["line 1: ignored option '-r' without a value"]),
+        ("--index-url", [], ["line 1: ignored option '--index-url' without a value"]),
+        ("--pre=x", [], ["line 1: ignored option '--pre', which takes no value"]),
+        ('--pre -r "base.txt', [], ["line 1: ignored options with unbalanced quotes"]),
+        ("-", [], [EXTRA_TEXT]),
+    ],
+)
+def test_option_lines_are_never_silent(text: str, names: list[str], warnings: list[str]) -> None:
+    result = parser.parse(text)
+    assert [d.name for d in result.dependencies] == names
+    assert sorted(result.warnings) == sorted(warnings)
+
+
+@pytest.mark.parametrize(
+    ("text", "option"),
+    [
+        ("--token=s3cret", "--token"),
+        ("--token s3cret", "--token"),
+        ("--token:s3cret", "--token"),
+        ("--token='s3cret x'", "--token"),
+        ("-xs3cret", "-x"),
+        ("-x s3cret", "-x"),
+        ("six==1 --token=s3cret", "--token"),
+        ("--" + "a" * 100, "--" + "a" * 40),
+    ],
+)
+def test_unknown_option_warning_never_shows_the_value(text: str, option: str) -> None:
+    assert parser.parse(text).warnings == [f"line 1: ignored unknown option '{option}'"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "-i https://x.test",
+        "-ihttps://x.test",
+        "--index-url https://x.test",
+        "--pypi-url=https://x.test",
+        "--extra-index-url=https://x.test",
+        "--extra https://x.test",
+        "--no-index",
+        "-f ./wheels",
+        "--find-links ./wheels",
+        "--no-binary :all:",
+        "--only-binary=:all:",
+        "--prefer-binary",
+        "--require-hashes",
+        "--no-require-hashes",
+        "--pre",
+        "--all-releases six",
+        "--only-final six",
+        "--trusted-host x.test",
+        "--use-feature=fast-deps",
+        "--hash=sha256:a",
+        "--pre --no-index --find-links './my wheels'",
+        "six==1 --hash=sha256:a --hash sha256:b",
+        "six==1 -C a=b --config-settings='a=b c'",
+    ],
+)
+def test_harmless_options_give_no_warning(text: str) -> None:
+    result = parser.parse(text)
+    assert result.warnings == []
+    assert [d.name for d in result.dependencies] == (["six"] if text.startswith("six") else [])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("-r " + "a" * 1_000_000, id="long-value"),
+        pytest.param('-r "' + "a\\\\" * 300_000 + '"', id="long-quoted-value"),
+        pytest.param('-r "' + "a" * 1_000_000, id="unbalanced-quote"),
+        pytest.param("--pre " + "'a'" * 75_000, id="many-quoted-parts"),
+        pytest.param("--pre " + "\\" * 199_999, id="many-backslashes"),
+        pytest.param("--pre" + " " * 1_000_000 + "-r base.txt", id="spaces"),
+        pytest.param("--" + "a" * 1_000_000, id="long-name"),
+        pytest.param("--pre" + " --pre" * 20_000, id="many-options"),
+        pytest.param("six==1" + " -" * 100_000 + "r", id="many-dashes"),
+    ],
+)
+def test_long_option_lines_are_linear(text: str) -> None:
+    start = time.process_time()
+    with contextlib.suppress(ManifestParseError):
+        parser.parse(text)
+    assert time.process_time() - start < 0.5
 
 
 def test_invalid_line_raises_with_line_number() -> None:

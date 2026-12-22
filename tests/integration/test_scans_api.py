@@ -333,6 +333,65 @@ async def test_fix_warning_is_persisted_in_scan_warnings(
     assert got.json()["warnings"] == body["warnings"]
 
 
+@pytest.mark.parametrize(
+    ("filename", "content", "parser_warnings"),
+    [
+        ("package.json", b"{}", []),
+        ("package-lock.json", b'{"lockfileVersion": 3, "packages": {"": {"name": "app"}}}', []),
+        ("requirements.txt", b"", []),
+        (
+            "requirements.txt",
+            b"-r base.txt\n",
+            ["line 1: skipped include 'base.txt' (only the uploaded file is scanned)"],
+        ),
+    ],
+)
+async def test_manifest_without_dependencies_completes_with_a_warning(
+    api: httpx.AsyncClient,
+    osv_mock: OsvMock,
+    filename: str,
+    content: bytes,
+    parser_warnings: list[str],
+) -> None:
+    resp = await _post(api, content, filename)
+
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["status"] == "completed"
+    assert body["summary"]["total_packages"] == 0
+    assert body["warnings"] == [
+        *parser_warnings,
+        f"no dependencies found in this {filename}, so nothing was checked",
+    ]
+    assert osv_mock.queries == []
+    got = await api.get(f"{SCANS}/{body['id']}")
+    assert got.status_code == 200
+    assert got.json()["warnings"] == body["warnings"]
+
+
+@pytest.mark.parametrize(
+    ("filename", "form"),
+    [("package.json", {}), ("package-lock.json", {"format": "package.json"})],
+)
+async def test_lockfile_sent_as_package_json_is_422_and_not_saved(
+    api: httpx.AsyncClient,
+    osv_mock: OsvMock,
+    sessions: async_sessionmaker[AsyncSession],
+    filename: str,
+    form: dict[str, str],
+) -> None:
+    content = (MANIFESTS / "package-lock.json").read_bytes()
+
+    resp = await _post(api, content, filename, **form)
+
+    assert resp.status_code == 422, resp.text
+    assert resp.headers["content-type"] == PROBLEM
+    assert "this is a package-lock.json" in resp.json()["detail"]
+    assert "format=package-lock.json" in resp.json()["detail"]
+    assert await _scan_count(sessions) == 0
+    assert osv_mock.queries == []
+
+
 async def test_no_matching_affected_entry_reports_fix_unknown(
     api: httpx.AsyncClient, osv_mock: OsvMock
 ) -> None:

@@ -157,7 +157,7 @@ All errors are `application/problem+json` ([RFC 7807](https://www.rfc-editor.org
 |---|---|
 | 413 | Request body over the upload limit (2 MiB + 64 KiB for the multipart wrapping), or more than 5000 dependencies |
 | 415 | Unknown manifest format |
-| 422 | Malformed or undecodable manifest, `package-lock.json` v1, or an invalid request |
+| 422 | Malformed or undecodable manifest, `package-lock.json` v1, a `package-lock.json` sent as `package.json`, or an invalid request |
 | 404 | Unknown scan id |
 | 502 | OSV unreachable or too slow. The scan is saved as `failed`, and the body carries `scan_id`. |
 | 500 | Unexpected error after the scan was saved. The scan is `failed`, and the body carries `scan_id`. |
@@ -199,6 +199,8 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
 - A malformed field in one advisory is logged and treated as missing. It never fails the
   scan or hides the finding.
 - Withdrawn advisories are skipped, and the report lists them in a warning.
+- A manifest with no dependencies completes with a warning that nothing was checked, so it can't
+  pass for a clean scan.
 
 **Unverifiable dependencies are never guessed.**
 - A dependency without an exact pin is reported as `unverifiable` with a reason, and is

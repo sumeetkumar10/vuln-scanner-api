@@ -100,6 +100,71 @@ def test_parse_invalid_encoding() -> None:
         default_registry.parse(b"\xff\xfeA", filename="requirements.txt")  # odd-length UTF-16
 
 
+LOCKFILE_V3 = b"""{"name": "app", "lockfileVersion": 3, "packages": {
+    "": {"name": "app", "dependencies": {"lodash": "4.17.20"}},
+    "node_modules/lodash": {"version": "4.17.20"}}}"""
+
+
+@pytest.mark.parametrize(
+    ("filename", "format_name"),
+    [
+        ("package.json", None),
+        ("package.json", "package.json"),
+        ("package-lock.json", "package.json"),  # the explicit format wins over the name
+    ],
+)
+def test_lockfile_read_as_package_json_is_rejected(filename: str, format_name: str | None) -> None:
+    with pytest.raises(ManifestParseError, match=r"this is a package-lock\.json"):
+        default_registry.parse(LOCKFILE_V3, filename=filename, format_name=format_name)
+
+
+def _nothing_checked(format_name: str) -> str:
+    return f"no dependencies found in this {format_name}, so nothing was checked"
+
+
+@pytest.mark.parametrize(
+    ("format_name", "content"),
+    [
+        ("package.json", b"{}"),
+        ("package.json", b'{"name": "app", "dependencies": {}}'),
+        ("package-lock.json", b'{"lockfileVersion": 3, "packages": {}}'),
+        ("package-lock.json", b'{"lockfileVersion": 3, "packages": {"": {"name": "app"}}}'),
+        ("requirements.txt", b""),
+        ("requirements.txt", b"# nothing yet\n\n   # django==3.2.0\n"),
+    ],
+)
+def test_manifest_without_dependencies_gets_one_warning(format_name: str, content: bytes) -> None:
+    result = default_registry.parse(content, filename=format_name)
+    assert result.dependencies == []
+    assert result.warnings == [_nothing_checked(format_name)]
+
+
+def test_include_only_manifest_keeps_its_warning_and_gets_the_new_one() -> None:
+    result = default_registry.parse(b"-r base.txt\n", filename="requirements.txt")
+    assert result.dependencies == []
+    assert result.warnings == [
+        "line 1: skipped include 'base.txt' (only the uploaded file is scanned)",
+        _nothing_checked("requirements.txt"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("format_name", "content"),
+    [
+        ("package.json", b'{"dependencies": {"a": "^1.0.0"}}'),
+        ("package-lock.json", b'{"lockfileVersion": 3, "packages": {"node_modules/a": {}}}'),
+        ("requirements.txt", b"celery>=5.3\nsix\n"),
+    ],
+)
+def test_only_unverifiable_dependencies_is_not_an_empty_manifest(
+    format_name: str, content: bytes
+) -> None:
+    result = default_registry.parse(content, filename=format_name)
+    assert result.dependencies
+    assert all(d.pin_status is PinStatus.UNVERIFIABLE for d in result.dependencies)
+    assert result.warnings == []
+
+
 class _FakeGemfileLockParser:
     format_name: str = "Gemfile.lock"
     ecosystem: Ecosystem = Ecosystem.NPM  # any ecosystem; only wiring is under test
@@ -127,6 +192,24 @@ def test_new_format_plugs_in() -> None:
     assert registry.detect("x", "GEM\nremote").format_name == "Gemfile.lock"
     [dep] = registry.parse(b"GEM\n").dependencies  # deduped by the registry
     assert dep.pin_status is PinStatus.PINNED
+
+
+class _EmptyParser(_FakeGemfileLockParser):
+    def __init__(self) -> None:
+        self.warnings = ["parser warning"]
+
+    def parse(self, text: str) -> ParsedManifest:
+        return ParsedManifest(self.format_name, self.ecosystem, [], self.warnings)
+
+
+def test_new_format_gets_the_empty_manifest_warning() -> None:
+    registry = ParserRegistry()
+    parser = _EmptyParser()
+    registry.register(parser)
+    for _ in range(2):  # the parser's own list isn't changed, so warnings don't pile up
+        result = registry.parse(b"GEM\n")
+        assert result.warnings == ["parser warning", _nothing_checked("Gemfile.lock")]
+    assert parser.warnings == ["parser warning"]
 
 
 def test_duplicate_registration_rejected() -> None:

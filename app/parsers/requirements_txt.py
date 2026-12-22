@@ -4,7 +4,8 @@ Pinned means exactly one non-wildcard ``==`` / ``===`` specifier, e.g. ``request
 (combined with other specifiers such as ``!=`` it still pins that single version).
 Everything else is unverifiable: ranges, wildcards, bare names, URL / VCS / path
 requirements and editable installs. ``-r`` / ``-c`` includes cannot be followed
-because only one file is uploaded, so they are reported as warnings.
+because only one file is uploaded, so they are reported as warnings. So is any other option
+that isn't known to be harmless (see ``pip_options``).
 """
 
 import re
@@ -16,6 +17,7 @@ from packaging.utils import canonicalize_name
 
 from app.core.errors import ManifestParseError
 from app.parsers.base import Ecosystem, ParsedDependency, ParsedManifest
+from app.parsers.pip_options import OptionKind, parse_options
 
 # pip: a comment starts at "#" at line start or preceded by whitespace (keeps URL fragments).
 # One \s, not \s+, here and below: \s+ backtracks quadratically on a long run of whitespace.
@@ -23,8 +25,6 @@ from app.parsers.base import Ecosystem, ParsedDependency, ParsedManifest
 _COMMENT_RE = re.compile(r"(^|\s)#.*$")
 # Per-requirement options (--hash, --config-settings, ...) follow the requirement.
 _LINE_OPTION_RE = re.compile(r"\s--?[A-Za-z]")
-_INCLUDE_RE = re.compile(r"^(-r|--requirement|-c|--constraint)(\s+|=)(?P<path>.+)$")
-_EDITABLE_RE = re.compile(r"^(-e|--editable)(\s+|=)(?P<target>.+)$")
 _EGG_RE = re.compile(r"[#&]egg=(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)")
 _URL_OR_PATH_RE = re.compile(r"^([a-z][a-z0-9+.-]*://|\.{0,2}/|[A-Za-z]:\\)|\.(whl|zip|tar\.gz)$")
 
@@ -93,24 +93,30 @@ class RequirementsTxtParser:
         warnings: list[str] = []
         for line in _logical_lines(text):
             source = f"line {line.number}"
-            if include := _INCLUDE_RE.match(line.text):
-                warnings.append(
-                    f"{source}: skipped include '{include['path'].strip()}' "
-                    "(only the uploaded file is scanned)"
-                )
-                continue
-            if editable := _EDITABLE_RE.match(line.text):
-                dep = self._editable(editable["target"].strip(), source)
-                if dep is None:
-                    warnings.append(f"{source}: skipped editable install without #egg= name")
-                else:
-                    dependencies.append(dep)
-                continue
             if line.text.startswith("-"):
-                continue  # global options: --index-url, --pre, --find-links, ...
-            requirement_text = _LINE_OPTION_RE.split(line.text, maxsplit=1)[0].strip()
-            if (dep := self._requirement(requirement_text, source, warnings)) is not None:
+                requirement_text, options_text = "", line.text
+            elif option := _LINE_OPTION_RE.search(line.text):
+                requirement_text = line.text[: option.start()].strip()
+                options_text = line.text[option.start() + 1 :]
+            else:
+                requirement_text, options_text = line.text, ""
+
+            if requirement_text and (dep := self._requirement(requirement_text, source, warnings)):
                 dependencies.append(dep)
+            for kind, text_or_message in parse_options(options_text):
+                if kind is OptionKind.WARNING:
+                    warnings.append(f"{source}: {text_or_message}")
+                elif kind is OptionKind.INCLUDE:
+                    warnings.append(
+                        f"{source}: skipped include '{text_or_message}' "
+                        "(only the uploaded file is scanned)"
+                    )
+                elif requirement_text:  # pip ignores it too
+                    warnings.append(f"{source}: ignored editable install after a requirement")
+                elif dep := self._editable(text_or_message, source):
+                    dependencies.append(dep)
+                else:
+                    warnings.append(f"{source}: skipped editable install without #egg= name")
         return ParsedManifest(self.format_name, self.ecosystem, dependencies, warnings)
 
     def _editable(self, target: str, source: str) -> ParsedDependency | None:

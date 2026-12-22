@@ -156,6 +156,7 @@ vuln-scanner-api/
 │   │   ├── registry.py            # ParserRegistry, detection, default_registry
 │   │   ├── npm.py                 # npm version helpers
 │   │   ├── requirements_txt.py    # PyPI
+│   │   ├── pip_options.py         # options on requirements.txt lines (milestone 3)
 │   │   ├── package_json.py        # npm manifest (ranges ⇒ mostly unverifiable)
 │   │   └── package_lock_json.py   # npm lockfile v2 / v3
 │   ├── clients/
@@ -241,6 +242,11 @@ class ManifestParser(Protocol):
 - **requirements.txt:** exactly one non-wildcard `==` / `===` specifier.
   - Unverifiable: ranges, `==1.*`, bare names, `name @ url`, URL / path / `-e` with `#egg=`.
   - Skipped with a warning: `-r` / `-c` includes, and nameless URL or `-e` lines.
+  - Options (`pip_options.py`) follow pip's syntax: attached, separate or `=` values, unambiguous
+    prefixes, quotes, several options per line. Each one gives a dependency or a warning, unless
+    it is on the explicit `HARMLESS` list (`--index-url`, `--pre`, `--hash`, ...). Unknown,
+    ambiguous or malformed options and stray text get a warning; it never shows the value, which
+    could be a credential.
   - Handled: comments, continuations, per-line options, markers. Names normalized per PEP 503.
 - **package.json:** an exact semver. `v1.2.3`, `=1.2.3` and `=v1.2.3` all become `1.2.3`.
   - Unverifiable: ranges, partial versions, `*`, dist-tags, git / github / file / workspace /
@@ -907,3 +913,8 @@ exceptions; UTF-16 files with a BOM are decoded.
   to the Dockerfile image by `scripts/check_uv_pin.py`.
 - Planned `required-version` in `pyproject.toml` dropped: it breaks Dependabot's uv
   updates (review decision).
+
+**2026-12-22: milestone 3 (review round) decisions**
+- `requirements.txt` options: anything not on the harmless list gives a warning, including text
+  that pip itself ignores (a second `-r` on a line, a requirement after `--pre`). `shlex.split`,
+  which pip uses, isn't used because it takes quadratic time on long words.

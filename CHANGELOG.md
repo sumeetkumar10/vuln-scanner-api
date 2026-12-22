@@ -18,6 +18,9 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   `--pre -r base.txt`, `-egit+...#egg=name`, shortened long options and options after a requirement
   are now recognised as in pip, and any option not known to be harmless gives a warning that shows
   only its name.
+- PyPI versions with a local part, such as `torch==2.6.0+cu118`, no longer miss advisories whose
+  last affected version is `2.6.0`. They are now looked up as their public version; the report
+  still shows the version as written.
 
 ### Security
 

@@ -336,6 +336,8 @@ disagree with it, and the release workflow refuses a tag that isn't `v` + that v
   - Findings without a confirmed fix are counted in `unresolved_findings`, not hidden.
 - **Ecosystems:** PyPI and npm only. `package-lock.json` v1 is rejected; regenerate it with
   npm 7 or newer. Transitive dependencies are only seen through lockfiles.
+- **PyPI local versions are checked as their public version.** `torch==2.6.0+cu118` is looked
+  up as `2.6.0`, so a vendor build that already contains a fix may still show the finding.
 - **No authentication or rate limiting.** Don't expose the API publicly as is.
 - **OSV data** is licensed per source database. See the
   [OSV data sources](https://google.github.io/osv.dev/data/).

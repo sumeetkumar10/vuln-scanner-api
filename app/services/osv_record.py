@@ -8,6 +8,7 @@ advisory can't fail a scan.
 import logging
 
 from packaging.utils import canonicalize_name
+from packaging.version import Version
 
 from app.core.types import JsonObject
 from app.parsers.base import Ecosystem
@@ -27,6 +28,24 @@ def normalize_name(ecosystem: Ecosystem, name: str) -> str:
             return canonicalize_name(name)
         case Ecosystem.NPM:
             return name  # npm names are case-sensitive in OSV
+
+
+def query_version(ecosystem: Ecosystem, version: str) -> str:
+    """The version to ask OSV about: PyPI versions without their local part.
+
+    PyPI advisories name public versions, but 2.6.0+cu118 sorts above 2.6.0, so OSV
+    leaves out advisories whose ``last_affected`` is 2.6.0. Anything that isn't valid
+    PEP 440 is returned unchanged, as are npm versions (semver ignores build metadata).
+    """
+    match ecosystem:
+        case Ecosystem.PYPI:
+            try:
+                Version(version)
+            except ValueError:  # InvalidVersion, or a number too long for int()
+                return version
+            return version.partition("+")[0]
+        case Ecosystem.NPM:
+            return version
 
 
 def matching_affected(

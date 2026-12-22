@@ -95,8 +95,9 @@ POST /api/v1/scans (multipart: file, optional format=)
          3. tx A: insert scan `pending` + dependencies; commit
          4. OsvService.find_vulns(pinned deps), one shared Deadline (OSV_TOTAL_TIMEOUT);
             no transaction is held while waiting on OSV
-              a. OsvClient.query_batch (normalized names): chunks of ≤1000; queries
-                 with next_page_token are re-sent with page_token until none remain
+              a. OsvClient.query_batch (normalized names; PyPI versions without their
+                 local part): chunks of ≤1000; queries with next_page_token are re-sent
+                 with page_token until none remain
               b. cache read (own short tx): hit if cached.modified >= modified,
                  else OsvClient.get_vulns (bounded concurrency) → upsert (own short tx)
               c. IDs whose details return 404 → unavailable (kept, never dropped)
@@ -274,6 +275,10 @@ class ManifestParser(Protocol):
   - Pages are merged per query, with repeated IDs dropped.
   - Guards: the result count must match the query count; a repeated token is an error; so is
     still paginating after `OSV_MAX_PAGES` (50) rounds.
+- **Local versions:** `OsvService` asks OSV about `2.6.0` when `2.6.0+cu118` is installed
+  (PyPI only, and only if the version is valid PEP 440). `2.6.0+cu118` sorts above `2.6.0`, so
+  OSV would leave out advisories with `last_affected: 2.6.0`. The report, the database and the
+  fix comparison keep the version as written.
 - **`get_vuln(id)`** returns the raw record, or `None` on 404.
 - **`get_vulns(ids)`** has at most `OSV_DETAIL_CONCURRENCY` (10) requests in flight. It returns
   `VulnDetails(records, missing)`, where `missing` holds the IDs that returned 404.
@@ -918,3 +923,9 @@ exceptions; UTF-16 files with a BOM are decoded.
 - `requirements.txt` options: anything not on the harmless list gives a warning, including text
   that pip itself ignores (a second `-r` on a line, a requirement after `--pre`). `shlex.split`,
   which pip uses, isn't used because it takes quadratic time on long words.
+- PyPI local versions (`2.6.0+cu118`) are sent to OSV as their public version (`2.6.0`), without
+  a scan warning. npm build metadata and versions that aren't valid PEP 440 (`===foo+bar`) are
+  sent unchanged.
+  - Accepted limit: an advisory whose own range uses a local version could be missed. PyPI
+    doesn't accept uploads with local versions, so such ranges should be rare.
+  - A vendor build that backports a fix is still reported as affected.

@@ -8,17 +8,18 @@ import asyncio
 import logging
 import traceback
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 
 import httpx
 import pytest
 from sqlalchemy import event, func, select, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.clients.osv import OsvClient
 from app.core.config import Settings
+from app.core.errors import UpstreamUnavailableError
 from app.core.types import JsonObject, ScanStatus
 from app.db.models import OsvVulnerability, Scan
 from app.db.session import create_engine, create_sessionmaker
@@ -314,6 +315,115 @@ async def test_cancellation_during_the_cache_write_marks_the_scan_failed(
         saved = (await session.execute(select(Scan))).scalar_one()
         assert (saved.status, saved.error) == (ScanStatus.FAILED, "cancelled")
         assert await session.scalar(select(func.count()).select_from(OsvVulnerability)) == 0
+
+
+# ------------------------------------------------------------------ chunks (F15b)
+
+
+@pytest.fixture
+def small_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.services.osv_service._CHUNK", 2)
+
+
+@pytest.mark.usefixtures("small_chunks")
+async def test_scan_that_hits_the_deadline_keeps_its_finished_chunks(
+    committed: Sessions, settings: Settings, osv_mock: OsvMock
+) -> None:
+    """So a retry gets further."""
+    ids = [f"GHSA-{i}" for i in range(7)]
+    osv_mock.add("PyPI", "pkg", "1.0", *map(_record, ids))
+
+    async def hang_in_the_third_chunk(request: httpx.Request) -> None:
+        if request.url.path.endswith(tuple(ids[4:])):
+            await asyncio.sleep(3600)
+
+    osv_mock.before_detail = hang_in_the_third_chunk
+    limited = settings.model_copy(update={"osv_total_timeout": 3})
+    async with httpx.AsyncClient(base_url=OSV_TEST_BASE_URL) as http:
+        service = ScanService(committed, OsvService(OsvClient(http, limited), committed), limited)
+        with pytest.raises(UpstreamUnavailableError, match="overall deadline"):
+            await service.create_scan(MANIFEST, filename="requirements.txt")
+        first = await _cached_ids(committed)
+        assert first == ids[:4]
+
+        osv_mock.fetched.clear()
+        osv_mock.before_detail = None
+        report = await service.create_scan(MANIFEST, filename="requirements.txt")
+    assert sorted(osv_mock.fetched) == ids[4:]
+    assert [f.id for f in report.packages[0].findings] == ids
+    assert await _cached_ids(committed) == ids
+
+
+@pytest.mark.usefixtures("small_chunks")
+async def test_no_transaction_is_open_while_waiting_on_osv(
+    real_api: httpx.AsyncClient, committed: Sessions, osv_mock: OsvMock
+) -> None:
+    ids = [f"GHSA-{i}" for i in range(5)]
+    osv_mock.add("PyPI", "pkg", "1.0", *map(_record, ids))
+    open_transactions: list[int] = []
+
+    one_at_a_time = asyncio.Lock()  # or the checks would see each other's transactions
+
+    async def check(_: httpx.Request) -> None:
+        async with one_at_a_time, committed() as session:
+            open_transactions.append(
+                await session.scalar(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                        "AND state LIKE 'idle in transaction%' AND pid <> pg_backend_pid()"
+                    )
+                )
+                or 0
+            )
+
+    osv_mock.before_detail = check
+    assert (await _post(real_api)).status_code == 201
+    assert open_transactions == [0] * 5
+
+
+@pytest.mark.usefixtures("small_chunks")
+async def test_refused_records_are_skipped_in_every_chunk(
+    real_api: httpx.AsyncClient, committed: Sessions, osv_mock: OsvMock
+) -> None:
+    ids = [f"GHSA-{i}" for i in range(6)]
+    osv_mock.add("PyPI", "pkg", "1.0", *map(_record, ids))
+    async with _refusing(committed, "osv_vulnerabilities", "id NOT IN ('GHSA-0', 'GHSA-3')"):
+        resp = await _post(real_api)
+    assert [f["id"] for f in resp.json()["packages"][0]["findings"]] == ids
+    assert await _cached_ids(committed) == ["GHSA-1", "GHSA-2", "GHSA-4", "GHSA-5"]
+
+
+@pytest.mark.usefixtures("small_chunks")
+@pytest.mark.parametrize("reason", ["database error", "too many refused"])
+async def test_caching_stops_for_the_scan_once_it_is_pointless(
+    real_api: httpx.AsyncClient,
+    committed: Sessions,
+    osv_mock: OsvMock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    reason: str,
+) -> None:
+    """Otherwise a broken cache would be tried, and logged, again for every chunk."""
+    ids = [f"GHSA-{i}" for i in range(9)]
+    osv_mock.add("PyPI", "pkg", "1.0", *map(_record, ids))
+    monkeypatch.setattr("app.repositories.vuln_cache_repository._MAX_REFUSED", 3)
+    calls = 0
+    original = VulnCacheRepository.upsert_many
+
+    async def counted(self: VulnCacheRepository, records: Iterable[JsonObject]) -> int:
+        nonlocal calls
+        calls += 1
+        if reason == "database error":
+            raise OperationalError("INSERT", {}, Exception("disk full"))
+        return await original(self, records)
+
+    monkeypatch.setattr(VulnCacheRepository, "upsert_many", counted)
+    async with _refusing(committed, "osv_vulnerabilities", "false"):
+        with caplog.at_level(logging.WARNING):
+            resp = await _post(real_api)
+    assert [f["id"] for f in resp.json()["packages"][0]["findings"]] == ids
+    assert calls == (1 if reason == "database error" else 2)
+    assert len([r for r in caplog.records if "cache" in r.msg]) == calls
 
 
 # ------------------------------------------------------------------ logs

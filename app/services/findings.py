@@ -22,11 +22,10 @@ from app.core.warnings import WarningList
 from app.parsers.base import Ecosystem
 from app.services import fixed_versions, severity
 from app.services.fixed_versions import FixInfo
+from app.services.osv_record import summary_text
 from app.services.severity import SeverityResult
 
 DETAILS_UNAVAILABLE = "details unavailable"
-NO_SUMMARY = "(no summary)"
-_SUMMARY_MAX = 300
 _MAX_IDS_SHOWN = 50
 _MAX_ID_SHOWN = 30  # characters, so that 50 ids fit in one warning; real ids are shorter
 
@@ -75,7 +74,7 @@ def candidate_from_record(
     return Candidate(
         vuln_id=vuln_id,
         keys=frozenset({vuln_id, *_aliases(record)}),
-        summary=_summary(record),
+        summary=summary_text(record),
         severity=severity.score(record, ecosystem, normalized_name),
         # No matching affected[] entry → fix unknown + warning (handled by extract).
         fix=fixed_versions.extract(record, ecosystem, normalized_name, installed_version),
@@ -98,15 +97,6 @@ def _aliases(record: JsonObject) -> list[str]:
     if not isinstance(aliases, list):
         return []
     return [alias for alias in aliases if isinstance(alias, str) and alias]
-
-
-def _summary(record: JsonObject) -> str:
-    for key in ("summary", "details"):
-        text = record.get(key)
-        if isinstance(text, str) and text.strip():
-            line = text.strip().splitlines()[0].strip()
-            return line if len(line) <= _SUMMARY_MAX else line[: _SUMMARY_MAX - 1] + "…"
-    return NO_SUMMARY
 
 
 # ------------------------------------------------------------------ dedupe

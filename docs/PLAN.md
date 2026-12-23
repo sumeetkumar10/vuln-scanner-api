@@ -103,10 +103,12 @@ POST /api/v1/scans (multipart: file, optional format=)
                  local part): chunks of ≤1000; queries with next_page_token are re-sent
                  with page_token until none remain; stops at more than 3 *
                  MAX_FINDINGS_PER_SCAN matches → 413, scan failed
-              b. cache read (own short tx): hit if cached.modified >= modified and the id matches,
-                 else OsvClient.get_vulns (bounded concurrency) → upsert (own short tx;
-                 a record the database refuses is skipped; if the write fails, a warning is
-                 logged and the scan goes on)
+              b. cache read, 250 ids at a time (own short tx each): hit if cached.modified >=
+                 modified and the id matches. The others are fetched 250 at a time:
+                 OsvClient.get_vulns (bounded concurrency) → upsert (own short tx; a record the
+                 database refuses is skipped; if the write fails, a warning is logged, the scan
+                 goes on and caches no more). After each chunk only osv_record.report_record()
+                 of its records is kept
               c. IDs whose details return 404 or can't be read → unavailable (kept, never
                  dropped); the unreadable ones are listed in a warning
               d. withdrawn advisories removed (cached, never reported; listed in a warning)
@@ -160,10 +162,11 @@ vuln-scanner-api/
 │   │       └── scans.py           # POST /scans, GET /scans/{id}           (step 6)
 │   ├── schemas/scan.py            # ScanReport, PackageReport, FindingOut   (step 6)
 │   ├── services/
-│   │   ├── osv_record.py          # matching affected[] entry, name normalization (step 4)
+│   │   ├── osv_record.py          # matching affected[] entry, name normalization (step 4),
+│   │   │                          # report_record: the fields kept during a scan (milestone 3)
 │   │   ├── severity.py            # CVSS v4/v3.x/v2 → score + rating        (step 4)
 │   │   ├── fixed_versions.py      # fixed / last_affected / recommended fix (step 4)
-│   │   ├── osv_service.py         # cache, withdrawn, 404 handling          (step 6)
+│   │   ├── osv_service.py         # chunks, cache, withdrawn, 404 handling  (step 6)
 │   │   ├── findings.py            # candidates, alias dedupe + fix merge, summary (step 6)
 │   │   ├── report.py              # ORM Scan → ScanReport; package-level fix fields (steps 6, 7)
 │   │   └── scan_service.py        # orchestration, transactions, failures   (step 6)
@@ -358,7 +361,8 @@ class ManifestParser(Protocol):
   (PyPI only, and only if the version is valid PEP 440). `2.6.0+cu118` sorts above `2.6.0`, so
   OSV would leave out advisories with `last_affected: 2.6.0`. The report, the database and the
   fix comparison keep the version as written.
-  - Each item must be `{}` (no vulnerabilities), have a valid `vulns` (extra keys are ignored), or
+  - Each item must be `{}` (no vulnerabilities), have a valid `vulns` (unknown keys are ignored if
+    it isn't empty, and an error if it is), or
     have only a non-empty `next_page_token` (nothing on this page, so the next one is read). Anything
     else, such as `{"error": …}`, is a 502.
   - An advisory ID that is empty, over 255 characters (`MAX_ADVISORY_ID_LENGTH`, so that it fits the
@@ -470,6 +474,11 @@ class ManifestParser(Protocol):
   "and N more", and are never left out. A 404 gives no warning.
   Parser and finding warnings share the limit of `MAX_WARNINGS_PER_SCAN`. If any were left out, the
   last line is `N more warnings not shown`.
+- **Memory:** a full record is only kept until its chunk of 250 is cached. `report_record()` then keeps
+  `id`, `aliases`, `withdrawn`, `severity`, the shortened summary, `database_specific.severity`, and of
+  the `affected[]` entries that match the scan's packages the package, `ranges` and `severity`. It is
+  the only definition of these fields. A test runs all report code on objects that fail when a
+  removed field is read.
 - **Reproducibility:** severity and fixes are copied onto each finding, so a past report stays
   the same after the advisory changes.
 
@@ -565,7 +574,7 @@ short cache transactions.
   chunking, so concurrent transactions lock them in the same order and can't deadlock.
   Each chunk has its own savepoint. If the database refuses a value in it (SQLSTATE class 22, 23 or
   54, or a value the driver can't send), the chunk is undone and written in halves until only the
-  refused record is left out. After 100 refused records the rest isn't tried. Other errors are raised.
+  refused record is left out. After 100 refused records in a scan the rest isn't tried. Other errors are raised.
 
 ## API shape (report, step 6)
 
@@ -694,6 +703,8 @@ raw input value.
     UNKNOWN while the others keep their severity; size limits exactly at and one over, plain and gzip; a
     bomb is never unpacked; every response closed across retries
   - randomly damaged advisories (fixed seeds) never raise, neither when scored nor when saved
+  - chunks (F15b): the report is the same for any chunk size; a scan that hits the shared deadline keeps
+    its finished chunks; no transaction is open while waiting on OSV; report code reads only kept fields
   - a record PostgreSQL refuses is the only one not cached; a cached record with a wrong id is replaced
   - upload storage (F11): every file of the form is closed before parsing and before OSV, on every early
     exit and on cancellation; the upload isn't in memory during the OSV wait; a full disk (`/dev/full`)
@@ -1113,9 +1124,8 @@ exceptions; UTF-16 files with a BOM are decoded.
   response. Severity isn't cached per advisory, because that wouldn't shorten what remains.
 - The POST report is still built inside the transaction, so if that fails or is cancelled the scan isn't
   left as both completed and failed.
-- Accepted limit: a scan below the match limit can still need up to 30,000 different advisory records,
-  which are all in memory at once. Only the match limit bounds this: the OSV deadline limits how many
-  can be fetched, but records that are already cached load without it.
+- A scan below the match limit can still need up to 30,000 different advisory records. They were all in
+  memory at once until F15b.
 
 **2026-12-23: milestone 3, cache writes (F10)**
 - Only `SQLAlchemyError` from the write transaction is caught. A failed cache read still fails the scan,
@@ -1161,3 +1171,41 @@ exceptions; UTF-16 files with a BOM are decoded.
 - A record that is read but that PostgreSQL still refuses is used for the scan and only not cached.
 - `severity.py` needed no change: 180,000 mutated CVSS vectors gave only errors it already handles. In
   `fixed_versions.py`, a range `type` that is a list or object also raised; it is ignored now.
+
+**2026-12-23: milestone 3, memory for many advisories (F15b)**
+- Measured with 30,000 different advisories (5,000 packages, 10,000 findings, real records of 3.3 KB on
+  average), the real app under uvicorn and a local fake OSV, on 2 cores. Peak memory above idle:
+
+  | | Before | After |
+  |---|---|---|
+  | all cached | 563 MB | 139 MB (up to 144 MB when repeated) |
+  | all fetched | 573 MB | 134 MB |
+
+- Loading in chunks alone wasn't enough (197 MB). The kept copies are also dropped before the findings
+  are saved, OSV's list of matches is dropped before loading, and short repeated text is shared.
+- Repeated text is shared through a dict that belongs to one scan, not with `sys.intern`: Python 3.12.3
+  (Codespace) never frees interned text, 3.12.16 (Docker image) does, and `requires-python` allows both.
+  Five cached scans in a row in one process on 3.12.3, each with 30,000 other advisories:
+
+  | Scan | Peak, `sys.intern` | Peak, dict | Live memory blocks kept, `sys.intern` | dict |
+  |---|---|---|---|---|
+  | 1 | 137 MB | 139 MB | 87,000 | 42,000 |
+  | 2 | 143 MB | 138 MB | 133,000 | 43,000 |
+  | 3 | 153 MB | 144 MB | 178,000 | 42,000 |
+  | 4 | 155 MB | 144 MB | 223,000 | 43,000 |
+  | 5 | 158 MB | 138 MB | 267,000 | 42,000 |
+
+  The process itself stays up to 144 MB above idle after a scan, because Python keeps freed memory for
+  reuse. One test checks that memory doesn't grow per scan, another that `sys.intern` isn't used in
+  `app/`, because the first can't notice it on a Python that frees interned text.
+- The longest time the event loop is blocked is still about 1 s, while SQLAlchemy saves 10,000 findings.
+  It isn't caused by the advisories, and only large scans have it.
+- Chunk size: 100 and 250 need the same memory, 1,000 about 15 MB more. It is a constant, not a setting.
+- Cached records are all looked up first, and only then the missing ones fetched in full chunks. Doing
+  both per chunk would wait for OSV once per chunk even if each had only one stale record.
+- Once a cache write fails, or 100 records were refused, the scan caches no more. Otherwise a broken
+  cache would be tried again for each of up to 120 chunks.
+- If a single chunk can't be fetched within the deadline, nothing of it is kept. That needs an OSV that
+  takes over 2 s per advisory.
+- Reports were compared before and after for the 12 real lockfiles from F4 and all 21 advisory
+  fixtures, with an empty and a filled cache: byte-identical apart from the scan id and timestamps.

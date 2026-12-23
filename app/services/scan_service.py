@@ -130,6 +130,8 @@ class ScanService:
             _findings_by_dependency, pinned, osv, self._settings.max_findings_per_scan
         )
 
+        osv.records.clear()  # not needed while the findings are saved, which takes memory too
+
         ordered = [f for dep in pinned for f in by_key[_key(dep)]]
         warnings = self._warnings(manifest, ordered, osv.withdrawn, osv.unreadable)
         counts = summarize(

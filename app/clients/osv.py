@@ -66,17 +66,23 @@ class VulnRef(BaseModel):
 
 
 class _Matches(BaseModel):
-    """An item with ``vulns``. Other keys are ignored."""
+    """An item that lists advisories. Unknown keys are ignored."""
 
-    vulns: list[VulnRef]
+    vulns: Annotated[list[VulnRef], Field(min_length=1)]
     next_page_token: str | None = None
 
 
-class _NoMatches(BaseModel):
-    """``{}``, or only a token: nothing on this page, but the next one must be read.
+# An item without any advisory must not be read as clean if it has a key we don't know, such as
+# ``{"error": ...}`` or ``{"vulns": [], "error": ...}``.
+class _EmptyList(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
-    Anything else without ``vulns``, such as ``{"error": ...}``, must not be read as clean.
-    """
+    vulns: Annotated[list[VulnRef], Field(max_length=0)]
+    next_page_token: str | None = None
+
+
+class _NoList(BaseModel):
+    """``{}``, or only a token: nothing on this page, but the next one must be read."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -85,7 +91,7 @@ class _NoMatches(BaseModel):
     next_page_token: Annotated[str, Field(min_length=1)] = ""
 
 
-type _BatchResult = _Matches | _NoMatches
+type _BatchResult = _Matches | _EmptyList | _NoList
 
 
 class _BatchResponse(BaseModel):

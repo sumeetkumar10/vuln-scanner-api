@@ -6,6 +6,8 @@ advisory can't fail a scan.
 """
 
 import logging
+from collections.abc import Collection
+from typing import Any
 
 from packaging.utils import canonicalize_name
 from packaging.version import Version
@@ -14,6 +16,13 @@ from app.core.types import JsonObject
 from app.parsers.base import Ecosystem
 
 logger = logging.getLogger(__name__)
+
+type Package = tuple[Ecosystem, str]  # with the normalized name
+
+NO_SUMMARY = "(no summary)"
+_SUMMARY_MAX = 300
+_MAX_SHARED = 20  # characters; longer text rarely repeats
+_ECOSYSTEMS = list(Ecosystem)  # a list, because the value looked up may not be hashable
 
 
 def record_id(vuln: JsonObject) -> str:
@@ -52,22 +61,105 @@ def matching_affected(
     vuln: JsonObject, ecosystem: Ecosystem, normalized_name: str
 ) -> list[JsonObject]:
     """Return the ``affected[]`` entries for this package, in record order."""
+    return _affected_entries(vuln, {(ecosystem, normalized_name)})
+
+
+def _affected_entries(vuln: JsonObject, packages: Collection[Package]) -> list[JsonObject]:
     affected = vuln.get("affected")
     if affected is None:
         return []
     if not isinstance(affected, list):
         logger.warning("OSV record %s: 'affected' is not a list", record_id(vuln))
         return []
-    matches: list[JsonObject] = []
-    for entry in affected:
-        if not isinstance(entry, dict):
-            continue
-        package = entry.get("package")
-        if not isinstance(package, dict):
-            continue
-        name = package.get("name")
-        if package.get("ecosystem") != ecosystem.value or not isinstance(name, str):
-            continue
-        if normalize_name(ecosystem, name) == normalized_name:
-            matches.append(entry)
-    return matches
+    return [entry for entry in affected if _package(entry) in packages]
+
+
+def _package(entry: object) -> Package | None:
+    """The normalized package of an ``affected[]`` entry; None if malformed or not supported."""
+    package = entry.get("package") if isinstance(entry, dict) else None
+    if not isinstance(package, dict):
+        return None
+    ecosystem, name = package.get("ecosystem"), package.get("name")
+    if not isinstance(name, str) or ecosystem not in _ECOSYSTEMS:
+        return None
+    return Ecosystem(ecosystem), normalize_name(Ecosystem(ecosystem), name)
+
+
+def is_withdrawn(vuln: JsonObject) -> bool:
+    value = vuln.get("withdrawn")
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    # A malformed field must never hide a finding: treat it as not withdrawn.
+    logger.warning("OSV record %s: 'withdrawn' is not a string; ignored", record_id(vuln))
+    return False
+
+
+def summary_text(vuln: JsonObject) -> str:
+    """The first line of the summary or the details, shortened. Its own result stays the same."""
+    for key in ("summary", "details"):
+        text = vuln.get(key)
+        if isinstance(text, str) and text.strip():
+            line = text.strip().splitlines()[0].strip()
+            return line if len(line) <= _SUMMARY_MAX else line[: _SUMMARY_MAX - 1] + "…"
+    return NO_SUMMARY
+
+
+# ------------------------------------------------------------------ what the report needs
+
+# The only place that says which fields are kept of a record while a scan runs. Code that builds the
+# report must not read any others; tests/unit/test_report_record.py fails if it does.
+_RECORD_FIELDS = ("id", "aliases", "withdrawn", "severity")
+_DATABASE_FIELDS = ("severity",)
+_ENTRY_FIELDS = ("ranges", "severity")
+_PACKAGE_FIELDS = ("ecosystem", "name")
+
+
+def report_record(
+    vuln: JsonObject, packages: Collection[Package], shared: dict[str, str] | None = None
+) -> JsonObject:
+    """A small copy of a record for the report on ``packages`` (normalized names).
+
+    A scan can need 30,000 records, and most of their size is text, links, version lists and other
+    packages. The report built from the copy is the same. The full record is what is cached.
+
+    Records given the same ``shared`` dict have one copy of each key and short text. It must belong
+    to one scan. Not ``sys.intern``: some versions of Python 3.12 never free interned text.
+    """
+    if shared is None:
+        shared = {}
+    kept = _pick(vuln, _RECORD_FIELDS, shared)
+    kept["summary"] = summary_text(vuln)
+    if "database_specific" in vuln:
+        specific = vuln["database_specific"]
+        kept["database_specific"] = (
+            _pick(specific, _DATABASE_FIELDS, shared) if isinstance(specific, dict) else {}
+        )
+    if "affected" in vuln:
+        kept["affected"] = [
+            {
+                "package": _pick(entry["package"], _PACKAGE_FIELDS, shared),
+                **_pick(entry, _ENTRY_FIELDS, shared),
+            }
+            for entry in _affected_entries(vuln, packages)
+        ]
+    return kept
+
+
+def _pick(source: JsonObject, fields: tuple[str, ...], shared: dict[str, str]) -> JsonObject:
+    return {field: _shared(source[field], shared) for field in fields if field in source}
+
+
+def _shared(value: Any, shared: dict[str, str]) -> Any:  # Any: JSON of every type
+    """The same JSON, with keys and short text taken from ``shared`` if they are already there.
+
+    Every parsed record has its own copies of "events", "ECOSYSTEM", "0" and so on.
+    """
+    if isinstance(value, dict):
+        return {shared.setdefault(key, key): _shared(v, shared) for key, v in value.items()}
+    if isinstance(value, list):
+        return [_shared(item, shared) for item in value]
+    if isinstance(value, str) and len(value) <= _MAX_SHARED:
+        return shared.setdefault(value, value)
+    return value

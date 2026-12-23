@@ -7,7 +7,7 @@ key. Repositories never commit.
 
 import logging
 from collections.abc import Collection, Iterable, Iterator, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import func, or_, select
@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 
 # Rows/ids per statement, to stay well under PostgreSQL's 32767 bind-parameter limit.
 _CHUNK = 1000
-# After this many refused records the rest isn't tried: the problem is then probably not the
-# records, and finding each refused one takes several statements.
+# After this many refused records in a scan the rest isn't tried: the problem is then probably not
+# the records, and finding each refused one takes several statements.
 _MAX_REFUSED = 100
 # SQLSTATE classes that are about the data itself: data exception, integrity constraint violation
 # and program limit exceeded (e.g. nested too deeply).
@@ -31,8 +31,14 @@ _REFUSED_CLASSES = ("22", "23", "54")
 
 
 class VulnCacheRepository:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, *, refused: int = 0) -> None:
+        """``refused``: how many records were already refused earlier in the same scan."""
         self._session = session
+        self.refused = refused
+
+    @property
+    def gave_up(self) -> bool:
+        return self.refused >= _MAX_REFUSED
 
     async def get_many(self, ids: Collection[str]) -> dict[str, OsvVulnerability]:
         """Return the cached records among ``ids`` (missing ids are simply absent)."""
@@ -72,8 +78,9 @@ class VulnCacheRepository:
                 rows[row.id] = row
         pending = list(_chunks(sorted(rows.values(), key=lambda row: row.id), _CHUNK))
         pending.reverse()  # used as a stack, so that ids stay in order
-        written = refused = 0
-        while pending:
+        written = 0
+        reason = None
+        while pending and not self.gave_up:
             chunk = pending.pop()
             try:
                 async with self._session.begin_nested():
@@ -85,13 +92,11 @@ class VulnCacheRepository:
                     half = len(chunk) // 2
                     pending += [chunk[half:], chunk[:half]]
                     continue
-                refused += 1
+                self.refused += 1
                 reason = f"{type(exc).__name__} (SQLSTATE {_sqlstate(exc)})"
-                if refused == _MAX_REFUSED:
-                    break
             else:
                 written += len(chunk)
-        if refused:
+        if reason is not None:
             # The type only: a message could quote the advisories.
             logger.warning(
                 "OSV: could not cache %d of %d records: %s", len(rows) - written, len(rows), reason
@@ -100,7 +105,13 @@ class VulnCacheRepository:
 
     async def _upsert(self, rows: Sequence["_Row"]) -> None:
         table = OsvVulnerability.__table__
-        stmt = insert(OsvVulnerability).values([asdict(row) for row in rows])
+        stmt = insert(OsvVulnerability).values(
+            # Not asdict(), which would copy the whole record.
+            [
+                {"id": r.id, "modified": r.modified, "withdrawn": r.withdrawn, "data": r.data}
+                for r in rows
+            ]
+        )
         stmt = stmt.on_conflict_do_update(
             index_elements=[table.c.id],
             set_={

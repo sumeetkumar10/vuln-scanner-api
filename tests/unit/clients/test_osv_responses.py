@@ -66,6 +66,9 @@ class Stream(httpx.AsyncByteStream):
         {"error": {"code": 13}, "next_page_token": "t"},
         {"code": 3, "message": "bad query"},
         {"vulnerabilities": [_ref("X")]},
+        {"vulns": [], "error": "x"},
+        {"vulns": [], "error": None},
+        {"vulns": [], "error": "x", "next_page_token": "t"},
         {"vulns": None},
         {"vulns": {}},
         {"vulns": "none"},
@@ -91,6 +94,7 @@ async def test_batch_item_we_cannot_read_fails(
     [
         ({}, []),
         ({"vulns": []}, []),
+        ({"vulns": [], "next_page_token": None}, []),
         ({"vulns": [_ref("A")], "took_ms": 3, "error": None}, ["A"]),
         ({"vulns": [{**_ref("A"), "summary": "s"}]}, ["A"]),
     ],

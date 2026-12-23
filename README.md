@@ -270,6 +270,8 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
   returns. A stale record is refetched, so the cache can't serve outdated data. The batch
   query itself is never cached.
 - If PostgreSQL refuses a record, only that one isn't cached.
+- Advisories are cached in chunks while a scan runs. If a large scan runs out of time, what it has
+  fetched so far stays cached, so trying again gets further.
 
 **Reproducible reports.**
 - Severity, CVSS data and fix information are copied onto each finding when the scan runs.
@@ -297,6 +299,8 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
   support and bounded concurrency.
 - The size of each OSV response is limited while it is read and unpacked (8 MiB for a list of
   matches, 2 MiB for an advisory), so a compressed bomb is never unpacked in memory.
+- Full advisories are only in memory 250 at a time; a scan keeps just the fields its report needs. The
+  largest possible scan (30,000 different advisories) needs about 140 MB instead of 570 MB.
 
 ## Testing
 

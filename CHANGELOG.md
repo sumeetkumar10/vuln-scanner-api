@@ -44,6 +44,11 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
 - Concurrent scans that cache the same advisories no longer deadlock in PostgreSQL, which failed one of
   them with a 500. If the advisories can't be cached for another reason, the scan now completes anyway
   and logs a warning.
+- Uploads no longer stay in `/tmp` until their scan is done. In Compose, eight 2 MB uploads waiting on
+  OSV filled it, and further uploads were refused with a 400. All files of the form are now closed
+  before parsing, including ones under other field names.
+- If temporary storage is full while an upload is being received, the response is a 503 with
+  `Retry-After` instead of a 400.
 - Git and file sources in `package-lock.json` are recognised whatever the case of the URL scheme.
 
 ### Security

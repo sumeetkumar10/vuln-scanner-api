@@ -94,11 +94,14 @@ class ScanService:
                 f"the limit is {limit}"
             )
 
+        content_sha256 = hashlib.sha256(content).hexdigest()
+        del content  # up to 2 MiB per scan, not needed while waiting on OSV
+
         scan_id = uuid.uuid4()
         warnings = self._warnings(manifest)
         async with self._sessions.begin() as session:  # tx A
             await ScanRepository(session).add(
-                _pending_scan(scan_id, filename, content, manifest, warnings)
+                _pending_scan(scan_id, filename, content_sha256, manifest, warnings)
             )
 
         try:
@@ -219,7 +222,7 @@ def _check_filename(filename: str) -> None:
 def _pending_scan(
     scan_id: uuid.UUID,
     filename: str,
-    content: bytes,
+    content_sha256: str,
     manifest: ParsedManifest,
     warnings: list[str],
 ) -> Scan:
@@ -231,7 +234,7 @@ def _pending_scan(
         format=manifest.format_name,
         ecosystem=manifest.ecosystem.value,
         status=ScanStatus.PENDING,
-        content_sha256=hashlib.sha256(content).hexdigest(),
+        content_sha256=content_sha256,
         warnings=warnings,
         total_packages=len(deps),
         unverifiable_packages=len(deps) - pinned,

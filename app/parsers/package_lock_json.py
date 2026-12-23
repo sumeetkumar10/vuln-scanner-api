@@ -13,9 +13,11 @@ npm registry tarball stays pinned, with a warning (see ``npm_resolved``).
 """
 
 from app.core.errors import ManifestParseError
+from app.core.limits import ParseLimits
 from app.core.text import shorten
 from app.core.types import JsonObject
-from app.parsers.base import Ecosystem, ParsedDependency, ParsedManifest
+from app.core.warnings import WarningList
+from app.parsers.base import Ecosystem, EntryCounter, ParsedDependency, ParsedManifest
 from app.parsers.npm import load_json_object, pinned_version, try_json_object
 from app.parsers.npm_resolved import ResolvedChecks
 from app.parsers.npm_workspaces import WorkspaceMatcher
@@ -73,6 +75,9 @@ class PackageLockJsonParser:
     ecosystem: Ecosystem = Ecosystem.NPM
     filename_patterns: tuple[str, ...] = ("package-lock.json", "npm-shrinkwrap.json")
 
+    def __init__(self, limits: ParseLimits = ParseLimits()) -> None:
+        self._limits = limits
+
     def sniff(self, text: str) -> bool:
         data = try_json_object(text)
         return data is not None and "lockfileVersion" in data
@@ -89,6 +94,8 @@ class PackageLockJsonParser:
         packages = data.get("packages")
         if not isinstance(packages, dict):
             raise ManifestParseError("package-lock.json is missing the 'packages' object")
+        counter = EntryCounter(self._limits.max_entries)
+        counter.add(len(packages))
         for path, entry in packages.items():
             if not isinstance(entry, dict):
                 raise ManifestParseError(
@@ -98,7 +105,7 @@ class PackageLockJsonParser:
         matcher = WorkspaceMatcher(packages.get("", {}).get("workspaces"))
         link_targets = {_text(e.get("resolved")) for e in packages.values() if _is_link(e)}
         dependencies: list[ParsedDependency] = []
-        warnings: list[str] = []
+        warnings = WarningList(self._limits.max_warnings)
         resolved_checks = ResolvedChecks()
         projects = [""] if "" in packages else []  # the root and its workspace folders
         for path, entry in packages.items():
@@ -113,19 +120,22 @@ class PackageLockJsonParser:
                     if dep.version is not None:
                         resolved_checks.add(dep.name, dep.version, entry.get("resolved"))
                 else:
-                    warnings.append(f"{path}: skipped entry without a package name")
+                    warnings.add("{}: skipped entry without a package name", path)
             elif matcher.matches(path):
                 projects.append(path)
             elif path not in link_targets:
-                warnings.append(
-                    f"{path}: skipped folder that is neither a workspace nor the target of a link"
+                warnings.add(
+                    "{}: skipped folder that is neither a workspace nor the target of a link", path
                 )
         if matcher.incomplete:
-            warnings.append(_WORKSPACES_INCOMPLETE)
+            warnings.add_scan_wide(_WORKSPACES_INCOMPLETE)
         for folder in projects:
-            dependencies.extend(self._not_installed(folder, packages, warnings))
-        warnings.extend(resolved_checks.warnings())
-        return ParsedManifest(self.format_name, self.ecosystem, dependencies, warnings)
+            dependencies.extend(self._not_installed(folder, packages, counter, warnings))
+        for warning in resolved_checks.warnings():
+            warnings.add_scan_wide(warning)
+        return ParsedManifest(
+            self.format_name, self.ecosystem, dependencies, list(warnings), warnings.omitted
+        )
 
     def _link(
         self, path: str, entry: JsonObject, packages: JsonObject, matcher: WorkspaceMatcher
@@ -145,7 +155,7 @@ class PackageLockJsonParser:
         )
 
     def _not_installed(
-        self, folder: str, packages: JsonObject, warnings: list[str]
+        self, folder: str, packages: JsonObject, counter: EntryCounter, warnings: WarningList
     ) -> list[ParsedDependency]:
         """Dependencies that a project folder declares but npm's lookup can't find.
 
@@ -159,8 +169,9 @@ class PackageLockJsonParser:
                 continue
             if not isinstance(declared, dict):
                 where = folder or "root project"
-                warnings.append(f"{where}: '{section}' is not an object; not checked")
+                warnings.add("{}: '{}' is not an object; not checked", where, section)
                 continue
+            counter.add(len(declared))
             for name, spec in declared.items():
                 if any(prefix + name in packages for prefix in prefixes):
                     continue

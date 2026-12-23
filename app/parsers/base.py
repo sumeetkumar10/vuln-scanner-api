@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Protocol
 
-from app.core.errors import ManifestParseError
+from app.core.errors import ManifestParseError, PayloadTooLargeError
 from app.core.text import UNSTORABLE, is_storable, shorten
 
 # Limits in characters. Both are in the unique index on scan_dependencies, and PostgreSQL refuses
@@ -113,6 +113,22 @@ class ParsedManifest:
     ecosystem: Ecosystem
     dependencies: list[ParsedDependency]
     warnings: list[str] = field(default_factory=list)
+    omitted_warnings: int = 0  # over the limit, so only counted
+
+
+class EntryCounter:
+    """Counts what a manifest makes a parser do, before deduplication, and stops it at the limit."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._count = 0
+
+    def add(self, entries: int = 1) -> None:
+        self._count += entries
+        if self._count > self._limit:
+            raise PayloadTooLargeError(
+                f"manifest has more than {self._limit} entries, counted before deduplication"
+            )
 
 
 class ManifestParser(Protocol):
@@ -121,6 +137,9 @@ class ManifestParser(Protocol):
     Detection is two-stage: ``filename_patterns`` (fnmatch on the lower-cased
     basename) first, then ``sniff`` on the decoded text for uploads whose name
     does not match any parser.
+
+    ``parse`` must stop early on huge input: count entries with ``EntryCounter`` before working on
+    them, and collect warnings in a ``WarningList``.
     """
 
     format_name: str

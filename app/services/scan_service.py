@@ -31,7 +31,7 @@ from app.core.text import UNSTORABLE, is_storable
 from app.core.types import ScanStatus, Severity
 from app.db.models import Finding, Scan, ScanDependency
 from app.parsers.base import ParsedDependency, ParsedManifest, PinStatus
-from app.parsers.registry import ParserRegistry, default_registry
+from app.parsers.registry import ParserRegistry, build_default_registry
 from app.repositories.scan_repository import ScanRepository
 from app.schemas.scan import ScanReport
 from app.services.findings import (
@@ -60,12 +60,12 @@ class ScanService:
         sessions: async_sessionmaker[AsyncSession],
         osv: OsvService,
         settings: Settings,
-        registry: ParserRegistry = default_registry,
+        registry: ParserRegistry | None = None,
     ) -> None:
         self._sessions = sessions
         self._osv = osv
         self._settings = settings
-        self._registry = registry
+        self._registry = registry or build_default_registry(settings.parse_limits)
 
     @property
     def osv(self) -> OsvService:
@@ -78,7 +78,11 @@ class ScanService:
     ) -> ScanReport:
         filename = _basename(filename)
         _check_filename(filename)
-        manifest = self._registry.parse(content, filename=filename or None, format_name=format_name)
+        # In a thread, so that other requests are served meanwhile. The input limits are what bounds
+        # the work: a cancelled request doesn't stop the thread.
+        manifest = await asyncio.to_thread(
+            self._registry.parse, content, filename=filename or None, format_name=format_name
+        )
         limit = self._settings.max_dependencies_per_scan
         if len(manifest.dependencies) > limit:
             raise PayloadTooLargeError(
@@ -87,8 +91,11 @@ class ScanService:
             )
 
         scan_id = uuid.uuid4()
+        warnings = self._warnings(manifest)
         async with self._sessions.begin() as session:  # tx A
-            await ScanRepository(session).add(_pending_scan(scan_id, filename, content, manifest))
+            await ScanRepository(session).add(
+                _pending_scan(scan_id, filename, content, manifest, warnings)
+            )
 
         try:
             return await self._complete(scan_id, manifest)
@@ -115,9 +122,7 @@ class ScanService:
         by_key = _findings_by_dependency(pinned, osv)
 
         ordered = [f for dep in pinned for f in by_key[_key(dep)]]
-        warnings = collect_warnings(manifest.warnings, ordered)
-        if osv.withdrawn:
-            warnings.append(f"ignored withdrawn advisories: {', '.join(osv.withdrawn)}")
+        warnings = self._warnings(manifest, ordered, osv.withdrawn)
         counts = summarize(
             total_packages=len(manifest.dependencies),
             unverifiable_packages=len(manifest.dependencies) - len(pinned),
@@ -143,6 +148,20 @@ class ScanService:
             scan.unknown_count = counts.by_severity[Severity.UNKNOWN]
             saved = await repo.complete(scan)
             return build_report(saved, self._settings.osv_vuln_url_template)
+
+    def _warnings(
+        self,
+        manifest: ParsedManifest,
+        findings: Sequence[FindingData] = (),
+        withdrawn: Sequence[str] = (),
+    ) -> list[str]:
+        return collect_warnings(
+            manifest.warnings,
+            findings,
+            withdrawn,
+            omitted=manifest.omitted_warnings,
+            limit=self._settings.max_warnings_per_scan,
+        )
 
     async def _mark_failed(self, scan_id: uuid.UUID, reason: str) -> None:
         try:
@@ -185,7 +204,11 @@ def _check_filename(filename: str) -> None:
 
 
 def _pending_scan(
-    scan_id: uuid.UUID, filename: str, content: bytes, manifest: ParsedManifest
+    scan_id: uuid.UUID,
+    filename: str,
+    content: bytes,
+    manifest: ParsedManifest,
+    warnings: list[str],
 ) -> Scan:
     deps = manifest.dependencies
     pinned = sum(1 for d in deps if d.pin_status is PinStatus.PINNED)
@@ -196,7 +219,7 @@ def _pending_scan(
         ecosystem=manifest.ecosystem.value,
         status=ScanStatus.PENDING,
         content_sha256=hashlib.sha256(content).hexdigest(),
-        warnings=list(manifest.warnings),
+        warnings=warnings,
         total_packages=len(deps),
         unverifiable_packages=len(deps) - pinned,
         dependencies=[

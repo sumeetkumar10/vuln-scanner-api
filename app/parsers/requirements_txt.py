@@ -9,6 +9,7 @@ that isn't known to be harmless (see ``pip_options``).
 """
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from packaging.requirements import InvalidRequirement, Requirement
@@ -16,8 +17,10 @@ from packaging.specifiers import Specifier
 from packaging.utils import canonicalize_name
 
 from app.core.errors import ManifestParseError
+from app.core.limits import ParseLimits
 from app.core.text import shorten
-from app.parsers.base import Ecosystem, ParsedDependency, ParsedManifest
+from app.core.warnings import WarningList
+from app.parsers.base import Ecosystem, EntryCounter, ParsedDependency, ParsedManifest
 from app.parsers.pip_options import OptionKind, parse_options
 
 # pip: a comment starts at "#" at line start or preceded by whitespace (keeps URL fragments).
@@ -26,6 +29,8 @@ from app.parsers.pip_options import OptionKind, parse_options
 _COMMENT_RE = re.compile(r"(^|\s)#.*$")
 # Per-requirement options (--hash, --config-settings, ...) follow the requirement.
 _LINE_OPTION_RE = re.compile(r"\s--?[A-Za-z]")
+# The parts that make one requirement expensive to parse: extras, specifiers and marker conditions.
+_PART_RE = re.compile(r"[,(]|\b(?:and|or)\b")
 _EGG_RE = re.compile(r"[#&]egg=(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)")
 _URL_OR_PATH_RE = re.compile(r"^([a-z][a-z0-9+.-]*://|\.{0,2}/|[A-Za-z]:\\)|\.(whl|zip|tar\.gz)$")
 
@@ -36,9 +41,8 @@ class _LogicalLine:
     text: str
 
 
-def _logical_lines(text: str) -> list[_LogicalLine]:
-    """Join backslash continuations and strip comments, like pip does."""
-    lines: list[_LogicalLine] = []
+def _logical_lines(text: str, max_length: int) -> Iterator[_LogicalLine]:
+    """Join backslash continuations and strip comments, like pip does. Skips empty lines."""
     buffer: list[str] = []
     start = 0
     for number, physical in enumerate(text.splitlines(), start=1):
@@ -46,21 +50,30 @@ def _logical_lines(text: str) -> list[_LogicalLine]:
             start = number
         # A comment line never continues, even if it ends in a backslash; it ends any
         # continuation it appears in.
-        is_comment = physical.lstrip().startswith("#")
+        content = physical.lstrip()
+        is_comment = content.startswith("#")
+        if not buffer and (is_comment or not content):
+            continue
         if physical.endswith("\\") and not is_comment:
             buffer.append(physical[:-1])
             continue
         # The space keeps "#" a comment when the line before it ends right at its backslash.
         buffer.append(f" {physical}" if is_comment else physical)
-        joined = _COMMENT_RE.sub("", "".join(buffer)).strip()
+        yield from _join(start, buffer, max_length)
         buffer = []
-        if joined:
-            lines.append(_LogicalLine(start, joined))
     if buffer:  # file ended with a continuation
-        joined = _COMMENT_RE.sub("", "".join(buffer)).strip()
-        if joined:
-            lines.append(_LogicalLine(start, joined))
-    return lines
+        yield from _join(start, buffer, max_length)
+
+
+def _join(start: int, parts: list[str], max_length: int) -> Iterator[_LogicalLine]:
+    joined = _COMMENT_RE.sub("", "".join(parts)).strip()
+    if len(joined) > max_length:
+        raise ManifestParseError(
+            f"line {start}: invalid requirement line, longer than {max_length} characters "
+            "(comments don't count, continuation lines do)"
+        )
+    if joined:
+        yield _LogicalLine(start, joined)
 
 
 def _pinned_version(specifiers: list[Specifier]) -> tuple[str | None, str | None]:
@@ -69,7 +82,7 @@ def _pinned_version(specifiers: list[Specifier]) -> tuple[str | None, str | None
         return None, "no version specifier"
     exact = [s for s in specifiers if s.operator in ("==", "===")]
     wildcard = [s for s in exact if s.version.endswith(".*")]
-    exact = [s for s in exact if s not in wildcard]
+    exact = [s for s in exact if not s.version.endswith(".*")]
     if len(exact) == 1:
         return exact[0].version, None
     if len(exact) > 1:
@@ -85,14 +98,18 @@ class RequirementsTxtParser:
     ecosystem: Ecosystem = Ecosystem.PYPI
     filename_patterns: tuple[str, ...] = ("*requirements*.txt", "constraints*.txt")
 
+    def __init__(self, limits: ParseLimits = ParseLimits()) -> None:
+        self._limits = limits
+
     def sniff(self, text: str) -> bool:
         # Plain-text requirement lists are too ambiguous to detect by content alone.
         return False
 
     def parse(self, text: str) -> ParsedManifest:
         dependencies: list[ParsedDependency] = []
-        warnings: list[str] = []
-        for line in _logical_lines(text):
+        warnings = WarningList(self._limits.max_warnings)
+        counter = EntryCounter(self._limits.max_entries)
+        for line in _logical_lines(text, self._limits.max_line_length):
             source = f"line {line.number}"
             if line.text.startswith("-"):
                 requirement_text, options_text = "", line.text
@@ -102,23 +119,26 @@ class RequirementsTxtParser:
             else:
                 requirement_text, options_text = line.text, ""
 
-            if requirement_text and (dep := self._requirement(requirement_text, source, warnings)):
-                dependencies.append(dep)
-            for kind, text_or_message in parse_options(options_text):
-                if kind is OptionKind.WARNING:
-                    warnings.append(f"{source}: {text_or_message}")
-                elif kind is OptionKind.INCLUDE:
-                    warnings.append(
-                        f"{source}: skipped include '{text_or_message}' "
-                        "(only the uploaded file is scanned)"
+            if requirement_text:
+                counter.add(1 + sum(1 for _ in _PART_RE.finditer(requirement_text)))
+                if dep := self._requirement(requirement_text, source, warnings):
+                    dependencies.append(dep)
+            for kind, value in parse_options(options_text, source, counter, warnings):
+                if kind is OptionKind.INCLUDE:
+                    warnings.add(
+                        "{}: skipped include '{}' (only the uploaded file is scanned)",
+                        source,
+                        value,
                     )
                 elif requirement_text:  # pip ignores it too
-                    warnings.append(f"{source}: ignored editable install after a requirement")
-                elif dep := self._editable(text_or_message, source):
+                    warnings.add("{}: ignored editable install after a requirement", source)
+                elif dep := self._editable(value, source):
                     dependencies.append(dep)
                 else:
-                    warnings.append(f"{source}: skipped editable install without #egg= name")
-        return ParsedManifest(self.format_name, self.ecosystem, dependencies, warnings)
+                    warnings.add("{}: skipped editable install without #egg= name", source)
+        return ParsedManifest(
+            self.format_name, self.ecosystem, dependencies, list(warnings), warnings.omitted
+        )
 
     def _editable(self, target: str, source: str) -> ParsedDependency | None:
         egg = _EGG_RE.search(target)
@@ -128,7 +148,9 @@ class RequirementsTxtParser:
             egg["name"], f"-e {target}", "editable install from local path or VCS", source
         )
 
-    def _requirement(self, text: str, source: str, warnings: list[str]) -> ParsedDependency | None:
+    def _requirement(
+        self, text: str, source: str, warnings: WarningList
+    ) -> ParsedDependency | None:
         try:
             req = Requirement(text)
         except InvalidRequirement as exc:
@@ -138,7 +160,7 @@ class RequirementsTxtParser:
                 ) from exc
             egg = _EGG_RE.search(text)
             if egg is None:
-                warnings.append(f"{source}: skipped URL or path requirement without #egg= name")
+                warnings.add("{}: skipped URL or path requirement without #egg= name", source)
                 return None
             return self._unverifiable(egg["name"], text, "URL or local path requirement", source)
         except (RecursionError, ValueError) as exc:  # not raised by the packaging we ship

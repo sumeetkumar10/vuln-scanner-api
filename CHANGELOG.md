@@ -45,6 +45,16 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
 
 - A long run of whitespace in a `requirements.txt` line no longer blocks the API: comment and
   option stripping took quadratic time (denial of service with one small upload).
+- A small upload can no longer block the API for seconds or create a huge report:
+  - A manifest with more than 30,000 entries is rejected with 413 while it is being parsed. Entries
+    are counted before deduplication (`MAX_MANIFEST_ENTRIES`).
+  - A `requirements.txt` line longer than 32,768 characters, with continuation lines joined, is
+    rejected with 422 (`MAX_REQUIREMENT_LINE_LENGTH`).
+  - A scan stores up to 100 warnings (`MAX_WARNINGS_PER_SCAN`), then `N more warnings not shown`.
+    Warnings about the whole scan are always kept. Uploaded text shown in a warning is cut at 200
+    characters, and the withdrawn-advisories warning lists up to 50 IDs.
+  - Many wildcard specifiers on one line no longer take quadratic time.
+  - Manifests are parsed in a worker thread, so other requests are answered meanwhile.
 
 ## [1.0.0rc1] - 2026-12-22
 

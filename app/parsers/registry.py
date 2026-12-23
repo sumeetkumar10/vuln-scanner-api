@@ -8,6 +8,7 @@ from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 
 from app.core.errors import UnsupportedFormatError
+from app.core.limits import ParseLimits
 from app.core.text import shorten
 from app.parsers.base import (
     ManifestParser,
@@ -77,17 +78,18 @@ class ParserRegistry:
             ecosystem=manifest.ecosystem,
             dependencies=dedupe(manifest.dependencies),
             warnings=warnings,
+            omitted_warnings=manifest.omitted_warnings,
         )
         check_storable(result)
         return result
 
 
-def build_default_registry() -> ParserRegistry:
+def build_default_registry(limits: ParseLimits = ParseLimits()) -> ParserRegistry:
     registry = ParserRegistry()
     # Order matters for content sniffing: the lockfile check is the most specific.
-    registry.register(PackageLockJsonParser())
-    registry.register(PackageJsonParser())
-    registry.register(RequirementsTxtParser())
+    registry.register(PackageLockJsonParser(limits))
+    registry.register(PackageJsonParser(limits))
+    registry.register(RequirementsTxtParser(limits))
     return registry
 
 

@@ -5,6 +5,7 @@ from pydantic import Field, PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import __version__
+from app.core.limits import ParseLimits
 
 
 def _default_user_agent() -> str:
@@ -44,6 +45,18 @@ class Settings(BaseSettings):
     max_upload_bytes: PositiveInt = 2 * 1024 * 1024
     multipart_overhead_bytes: int = Field(default=64 * 1024, ge=0)
     max_dependencies_per_scan: PositiveInt = 5000
+    # Limits while parsing; see ParseLimits for why these values.
+    max_manifest_entries: PositiveInt = ParseLimits.max_entries
+    max_requirement_line_length: PositiveInt = ParseLimits.max_line_length
+    max_warnings_per_scan: PositiveInt = ParseLimits.max_warnings
+
+    @property
+    def parse_limits(self) -> ParseLimits:
+        return ParseLimits(
+            max_entries=self.max_manifest_entries,
+            max_line_length=self.max_requirement_line_length,
+            max_warnings=self.max_warnings_per_scan,
+        )
 
 
 @lru_cache

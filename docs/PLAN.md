@@ -99,18 +99,21 @@ POST /api/v1/scans (multipart: file, optional format=)
             no transaction is held while waiting on OSV
               a. OsvClient.query_batch (normalized names; PyPI versions without their
                  local part): chunks of ≤1000; queries with next_page_token are re-sent
-                 with page_token until none remain
+                 with page_token until none remain; stops at more than 3 *
+                 MAX_FINDINGS_PER_SCAN matches → 413, scan failed
               b. cache read (own short tx): hit if cached.modified >= modified,
                  else OsvClient.get_vulns (bounded concurrency) → upsert (own short tx)
               c. IDs whose details return 404 → unavailable (kept, never dropped)
               d. withdrawn advisories removed (cached, never reported; listed in a warning)
-         5. services/findings.py, per package:
+         5. services/findings.py, per package, in a worker thread; more than
+            MAX_FINDINGS_PER_SCAN findings → 413, scan failed:
               severity.score + fixed_versions.extract (fix unknown + warning when no
               affected[] entry names the package) → dedupe by alias group, merging
               the group's fix data (fixed_versions.merge) → summary counts
          6. tx B: findings + counts + warnings; ScanRepository.complete() sets
             `completed` / completed_at and re-reads the scan
-         7. → ScanReport built from the re-read rows (services/report.py)
+         7. → ScanReport built from the re-read rows (services/report.py), in a worker thread,
+            before tx B commits
 GET /api/v1/scans/{id} → ScanRepository.get_with_findings() → ScanReport (404 if missing)
     built only from stored rows (incl. scans.warnings), so it equals the POST response
 ```
@@ -119,6 +122,7 @@ Any failure after tx A marks the scan `failed` in a new transaction
 (`ScanRepository.mark_failed`):
 - OSV failure (retries exhausted, deadline passed, bad response) → `UpstreamUnavailableError`
   → 502; the error column holds its (sanitized) detail.
+- Too many findings or matches → `TooManyFindingsError` → 413; the error column holds its detail.
 - Any other exception → 500 `ScanFailedError`; error "internal error" (traceback only logged).
 - Cancellation (`asyncio.CancelledError`, e.g. client disconnect) → error "cancelled", written
   under `asyncio.shield` so a second cancellation can't interrupt it; then re-raised.
@@ -275,6 +279,9 @@ class ManifestParser(Protocol):
 - **Deduplication:** the key is `(normalized_name, version)`, with empty versions equal. The
   first occurrence is kept, except that a package that is a runtime dependency anywhere keeps
   `is_dev=False`.
+  - PyPI versions are compared under PEP 440: `1`, `1.0`, `1.0.0` and `v1` are one dependency with the
+    first spelling. The local part is compared too, so `+cu118`, `+cpu` and no local part stay
+    separate. Versions that aren't valid PEP 440, and all npm versions, are compared as exact text.
 - **Errors:** parsers raise `UnsupportedFormatError` (415) and `ManifestParseError` (422).
 
 **What counts as pinned:**
@@ -334,6 +341,10 @@ class ManifestParser(Protocol):
   - Chunked at `OSV_BATCH_SIZE` (≤1000).
   - Only queries with a `next_page_token` are re-sent, and follow-up rounds are chunked too.
   - Pages are merged per query, with repeated IDs dropped.
+  - Stops with `TooManyFindingsError` as soon as more than `max_advisory_matches_per_scan` matches
+    are listed, counted per query without repeated IDs. The remaining chunks and pages aren't
+    requested, so at most the limit plus one response is in memory (and the page tokens, which
+    `OSV_MAX_PAGES` bounds).
   - Guards: the result count must match the query count; a repeated token is an error; so is
     still paginating after `OSV_MAX_PAGES` (50) rounds.
 - **Local versions:** `OsvService` asks OSV about `2.6.0` when `2.6.0+cu118` is installed
@@ -420,6 +431,13 @@ class ManifestParser(Protocol):
     So a fix listed only in the PYSEC copy is still reported.
   - Summary counts are computed after deduplication (per package: an advisory affecting two
     packages counts twice).
+- **Findings limits:** over either one the scan fails; findings are never left out.
+  - `MAX_FINDINGS_PER_SCAN` (10,000), counted after alias deduplication.
+  - Matches, meaning (package, advisory ID) pairs: always 3 times the findings limit (30,000), checked
+    while paging through querybatch. An issue normally has one or two IDs (GHSA and PYSEC); the
+    real `requests` fixture has 6 IDs for 3 findings. The third is room for more copies and for
+    withdrawn advisories, which are only recognised once their details are fetched. It isn't a
+    setting of its own, so it can't be set too low.
 - **Scan warnings** (persisted in `scans.warnings`, in this order, exact duplicates removed):
   parser warnings, then each kept finding's warnings (the merged version-comparison warning
   under the kept ID plus every group member's own `FixInfo.warning`, e.g. one copy's
@@ -560,7 +578,7 @@ ScanReport { id, status, error, filename, format, ecosystem, created_at, complet
 
 | Status | When |
 |---|---|
-| 413 | request body over `MAX_UPLOAD_BYTES` + `MULTIPART_OVERHEAD_BYTES` (64 KiB): by `Content-Length` before the body is read, or for chunked uploads as soon as the bytes received pass it; an uploaded file over `MAX_UPLOAD_BYTES`; more than `MAX_MANIFEST_ENTRIES` (30,000) entries before dedupe; or more than `MAX_DEPENDENCIES_PER_SCAN` (5000) dependencies after dedupe |
+| 413 | request body over `MAX_UPLOAD_BYTES` + `MULTIPART_OVERHEAD_BYTES` (64 KiB): by `Content-Length` before the body is read, or for chunked uploads as soon as the bytes received pass it; an uploaded file over `MAX_UPLOAD_BYTES`; more than `MAX_MANIFEST_ENTRIES` (30,000) entries before dedupe; more than `MAX_DEPENDENCIES_PER_SCAN` (5000) dependencies after dedupe; or more than `MAX_FINDINGS_PER_SCAN` (10,000) findings or 3 times as many matches, in which case the scan is `failed` and the body carries `scan_id` |
 | 415 | unknown format, or a `format` the registry doesn't know |
 | 422 | malformed content, a requirements.txt line over `MAX_REQUIREMENT_LINE_LENGTH` (32,768 characters), an undecodable file, package-lock v1, a package-lock.json sent as package.json, text that can't be stored or is too long, a bad upload file name, or an invalid request (no file, scan id not a UUID) |
 | 404 | unknown scan id (or unknown route) |
@@ -633,6 +651,9 @@ raw input value.
   - more than 5000 dependencies → 413; the limit counts after dedupe and is inclusive
   - full-size (2 MiB) hostile uploads in every format are refused quickly (F8); each limit is tested
     exactly at it and one over; `/healthz` answers while a manifest is parsed
+  - findings and match limits (F9): exactly at each and one over, paging that passes the limit partway,
+    many local versions of one package, no details fetched after an early stop, the failed scan
+    readable through GET; `/healthz` answers while findings and reports are calculated
   - scan-wide warnings are kept when the warning limit is passed, in POST, GET and failed scans
   - Content-Length over the limit (+ 64 KiB allowance) → 413 before parsing; a file exactly
     at the limit is accepted; a file over it within the allowance → 413 from the file check
@@ -1032,3 +1053,22 @@ exceptions; UTF-16 files with a BOM are decoded.
   the report says how many. The count can include repeats of a warning, because warnings over the limit
   aren't built and so can't be compared.
 - Comments don't count towards the line limit, and blank and comment lines aren't entries.
+
+**2026-12-23: milestone 3, findings limit (F9)**
+- The two findings limits fail a scan instead of rejecting the upload, because the number of findings
+  is only known after OSV has answered. The status is 413 with its own title, "Too many findings".
+- The match limit is derived from the findings limit instead of being a setting. A scan with fewer
+  than 10,000 findings can still pass it if it averages more than 3 listed IDs per finding, withdrawn
+  ones included. It then fails with a clear reason, like any other scan over a limit.
+- Merging equal PyPI versions means OSV is asked about the first spelling only. A live
+  check on 2026-12-23 (6 queries, compared by advisory ID) found no difference: django `3.2`, `3.2.0`,
+  `3.2.0.0` and `v3.2` each returned the same 72 IDs, `4.0rc1` and `4.0.RC-1` the same 28.
+- Findings and reports are calculated in a worker thread. For a scan of 10,000 findings the longest
+  time the event loop was held fell from 1.2-2.3 s to 0.5-0.8 s (POST) and from 0.4-0.7 s to 0.1-0.3 s
+  (GET). What remains is SQLAlchemy writing and reading 10,000 rows, and up to about 0.1 s for the
+  response. Severity isn't cached per advisory, because that wouldn't shorten what remains.
+- The POST report is still built inside the transaction, so if that fails or is cancelled the scan isn't
+  left as both completed and failed.
+- Accepted limit: a scan below the match limit can still need up to 30,000 different advisory records,
+  which are all in memory at once. Only the match limit bounds this: the OSV deadline limits how many
+  can be fetched, but records that are already cached load without it.

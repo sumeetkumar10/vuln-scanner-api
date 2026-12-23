@@ -16,7 +16,8 @@ router = APIRouter(prefix="/scans", tags=["scans"])
 _PROBLEMS = {
     code: {"description": text, "content": {"application/problem+json": {}}}
     for code, text in {
-        413: "Upload, manifest entries or dependency count over the limit",
+        413: "Upload, manifest entries or dependencies over the limit, or too many findings (the "
+        "scan is then saved as failed, see scan_id)",
         415: "Unknown manifest format",
         422: "Malformed or undecodable manifest, text that can't be stored, or invalid request",
         500: "Unexpected error",

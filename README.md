@@ -155,7 +155,7 @@ All errors are `application/problem+json` ([RFC 7807](https://www.rfc-editor.org
 
 | Status | When |
 |---|---|
-| 413 | Request body over the upload limit (2 MiB + 64 KiB for the multipart wrapping), more than 30,000 manifest entries (see [Limits on size](#limits-on-size)), or more than 5000 dependencies |
+| 413 | Request body over the upload limit (2 MiB + 64 KiB for the multipart wrapping), more than 30,000 manifest entries (see [Limits on size](#limits-on-size)), more than 5000 dependencies, or more than 10,000 findings. With too many findings the scan is saved as `failed`, and the body carries `scan_id`. |
 | 415 | Unknown manifest format |
 | 422 | Malformed or undecodable manifest, `package-lock.json` v1, a `package-lock.json` sent as `package.json`, a `requirements.txt` line over 32,768 characters, text or a file name that can't be stored or is too long (see [Limits on text](#limits-on-text)), or an invalid request |
 | 404 | Unknown scan id |
@@ -179,7 +179,15 @@ A small upload can hold hundreds of thousands of entries, so parsing stops at th
   Warnings about the whole scan, such as "nothing was checked", are always kept. Uploaded text shown
   in a warning is cut at 200 characters.
 
-All three can be changed (see [Configuration](#configuration)).
+A small manifest can also match a huge number of advisories. A scan over one of these limits fails
+with 413 and is saved as `failed` with the reason; the report never leaves findings out.
+
+- **10,000 findings**, counted after duplicate advisories are merged.
+- **30,000 matches between packages and advisory IDs**, counted as soon as OSV has listed them and
+  before any advisory details are fetched. This is always three times the findings limit, because one
+  finding can come from several IDs (GHSA and PYSEC) and withdrawn advisories are listed too.
+
+All of them can be changed (see [Configuration](#configuration)).
 
 #### Limits on text
 
@@ -239,6 +247,8 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
   the npm registry tarball for that name and version, because dropping it could hide findings. The
   report then has a warning: either the URL is for a different package or version, or it points to
   another source. Warnings show hosts, names and versions, never full URLs.
+- Different spellings of one PyPI version (`1`, `1.0`, `v1.0.0`) are one package, reported with the
+  first spelling. Local versions such as `+cu118` and `+cpu` stay separate.
 - Guessing "probably the latest version" would make the scanner report whatever happens to
   be true today, not what is actually installed.
 
@@ -271,7 +281,10 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
   as they arrive. Reading stops at the limit.
 - Parsing stops at a limit on entries and on line length, and a scan stores a limited number of
   warnings (see [Limits on size](#limits-on-size)). Scans are capped at 5000 dependencies.
-- Manifests are parsed in a worker thread, so a slow one doesn't hold up other requests.
+- A scan with too many findings fails instead of leaving some out. The limit is first checked before
+  any advisory details are fetched.
+- Manifests are parsed, and findings and reports calculated, in worker threads, so a slow scan holds
+  up other requests less.
 - OSV calls run under one overall deadline, with retries, jittered backoff, `Retry-After`
   support and bounded concurrency.
 
@@ -411,6 +424,7 @@ All settings are environment variables, read by
 | `MAX_MANIFEST_ENTRIES` | `30000`, before deduplication |
 | `MAX_REQUIREMENT_LINE_LENGTH` | `32768` characters |
 | `MAX_WARNINGS_PER_SCAN` | `100` |
+| `MAX_FINDINGS_PER_SCAN` | `10000`; over it the scan fails |
 
 ## How this was built
 

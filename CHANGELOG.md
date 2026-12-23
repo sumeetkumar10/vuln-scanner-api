@@ -39,6 +39,8 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   over 255 characters are rejected with 422, and no scan is saved.
 - Any other unexpected error is now a generic `application/problem+json` 500, with the traceback in
   the log only. Error messages no longer echo long input in full.
+- Different spellings of one PyPI version, such as `1`, `1.0` and `v1`, are no longer reported as
+  separate packages. The report keeps the first spelling. Local versions stay separate.
 - Git and file sources in `package-lock.json` are recognised whatever the case of the URL scheme.
 
 ### Security
@@ -55,6 +57,12 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
     characters, and the withdrawn-advisories warning lists up to 50 IDs.
   - Many wildcard specifiers on one line no longer take quadratic time.
   - Manifests are parsed in a worker thread, so other requests are answered meanwhile.
+- A small upload can no longer create hundreds of thousands of findings:
+  - A scan with more than 10,000 findings (`MAX_FINDINGS_PER_SCAN`) fails with 413 and is saved as
+    `failed` with the reason. Findings are never left out of a report.
+  - A scan also stops when OSV lists more than three times that many matches between packages and
+    advisories, before any details are fetched.
+  - Findings and reports are calculated in worker threads, so other requests are answered meanwhile.
 
 ## [1.0.0rc1] - 2026-12-22
 

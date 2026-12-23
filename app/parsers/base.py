@@ -12,6 +12,8 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Protocol
 
+from packaging.version import Version
+
 from app.core.errors import ManifestParseError, PayloadTooLargeError
 from app.core.text import UNSTORABLE, is_storable, shorten
 
@@ -196,16 +198,28 @@ def version_too_long(source: str | None) -> ManifestParseError:
 
 
 def dedupe(dependencies: Iterable[ParsedDependency]) -> list[ParsedDependency]:
-    """Collapse dependencies sharing ``dedupe_key``, keeping first-seen order.
+    """Collapse dependencies with the same name and version, keeping first-seen order.
 
-    The first occurrence wins, except ``is_dev``: a package that is a runtime
+    PyPI versions are the same if PEP 440 says so (1, 1.0 and v1). The first occurrence wins and
+    keeps its spelling, except ``is_dev``: a package that is a runtime
     dependency anywhere stays a runtime dependency (``is_dev=False``).
     """
-    merged: dict[tuple[str, str | None], ParsedDependency] = {}
+    merged: dict[tuple[str, str | Version | None], ParsedDependency] = {}
     for dep in dependencies:
-        existing = merged.get(dep.dedupe_key)
+        key = (dep.normalized_name, _comparable_version(dep))
+        existing = merged.get(key)
         if existing is None:
-            merged[dep.dedupe_key] = dep
+            merged[key] = dep
         elif existing.is_dev and not dep.is_dev:
-            merged[dep.dedupe_key] = replace(existing, is_dev=False)
+            merged[key] = replace(existing, is_dev=False)
     return list(merged.values())
+
+
+def _comparable_version(dep: ParsedDependency) -> str | Version | None:
+    """A PEP 440 version compares by value, local part included; anything else as exact text."""
+    if dep.ecosystem is not Ecosystem.PYPI or dep.version is None:
+        return dep.version
+    try:
+        return Version(dep.version)
+    except ValueError:  # InvalidVersion, or a number too long for int()
+        return dep.version

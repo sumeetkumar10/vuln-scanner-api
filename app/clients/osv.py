@@ -1,7 +1,7 @@
 """Thin async client for the OSV.dev API.
 
 * ``query_batch``: POST /v1/querybatch (IDs + modified only), with chunking and
-  ``next_page_token`` pagination.
+  ``next_page_token`` pagination. Stops when more matches are listed than a scan may have.
 * ``get_vuln`` / ``get_vulns``: GET /v1/vulns/{id} for full records, bounded concurrency.
 
 Every public call runs under one overall ``Deadline`` (``osv_total_timeout`` by
@@ -24,7 +24,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.clients.retry import Deadline, RetryPolicy, Sleep, send_with_retry
 from app.core.config import Settings
-from app.core.errors import UpstreamUnavailableError
+from app.core.errors import TooManyFindingsError, UpstreamUnavailableError
 from app.core.types import JsonObject
 
 QUERYBATCH_PATH = "/v1/querybatch"
@@ -94,7 +94,11 @@ class OsvClient:
     async def query_batch(
         self, queries: Sequence[OsvQuery], *, deadline: Deadline | None = None
     ) -> list[list[VulnRef]]:
-        """Return the vulnerabilities for each query, in query order, across all pages."""
+        """Return the vulnerabilities for each query, in query order, across all pages.
+
+        Raises ``TooManyFindingsError`` as soon as there are more than
+        ``max_advisory_matches_per_scan`` in total, so later chunks and pages aren't requested.
+        """
         if not queries:
             return []
         deadline = deadline or self.new_deadline()
@@ -108,6 +112,8 @@ class OsvClient:
         seen_tokens: list[set[str]] = [set() for _ in queries]
         pending: list[tuple[int, str | None]] = [(i, None) for i in range(len(queries))]
         size = self._settings.osv_batch_size
+        max_matches = self._settings.max_advisory_matches_per_scan
+        matches = 0
         rounds = 0
         while pending:
             rounds += 1
@@ -122,8 +128,17 @@ class OsvClient:
                     [_query_body(queries[i], token) for i, token in chunk], deadline
                 )
                 for (index, _), result in zip(chunk, results, strict=True):
+                    refs = found[index]
+                    matches -= len(refs)
                     for ref in result.vulns:
-                        found[index].setdefault(ref.id, ref)
+                        refs.setdefault(ref.id, ref)
+                    matches += len(refs)
+                    if matches > max_matches:
+                        raise TooManyFindingsError(
+                            f"OSV lists more than {max_matches} matches between the packages and "
+                            "its advisories, so the scan was stopped; split the manifest into "
+                            "smaller ones"
+                        )
                     token = result.next_page_token
                     if token:
                         if token in seen_tokens[index]:

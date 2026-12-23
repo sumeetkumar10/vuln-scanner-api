@@ -30,6 +30,11 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   is rejected with 422 and a message saying how to submit it.
 - A manifest with no dependencies, such as `{}` or an empty `requirements.txt`, now gets a warning
   that nothing was checked. The scan still completes.
+- `package-lock.json` entries whose `resolved` URL isn't the expected npm registry tarball are no
+  longer reported as if they were. They are still checked against OSV, but the scan has a warning
+  when the URL is for a different package or version, and another when it points to a private
+  registry, a tarball or any other source.
+- Git and file sources in `package-lock.json` are recognised whatever the case of the URL scheme.
 
 ### Security
 

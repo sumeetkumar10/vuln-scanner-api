@@ -156,6 +156,7 @@ vuln-scanner-api/
 │   │   ├── base.py                # ManifestParser, ParsedDependency, decode, dedupe
 │   │   ├── registry.py            # ParserRegistry, detection, default_registry
 │   │   ├── npm.py                 # npm version helpers
+│   │   ├── npm_resolved.py        # checks on lockfile `resolved` URLs (milestone 3)
 │   │   ├── npm_workspaces.py      # which linked folders are the project's own (milestone 3)
 │   │   ├── requirements_txt.py    # PyPI
 │   │   ├── pip_options.py         # options on requirements.txt lines (milestone 3)
@@ -277,7 +278,16 @@ class ManifestParser(Protocol):
   - Warning: a folder that is neither a workspace nor a link target, or an entry without a name.
     An entry that isn't an object → 422.
   - `devOptional` counts as runtime.
-  - Unverifiable: `git+` / `file:` resolved sources, and missing or non-semver versions.
+  - Unverifiable: `git+` / `git:` / `github:` / `file:` resolved sources (any case), and missing or
+    non-semver versions.
+  - Other `resolved` URLs (`npm_resolved.py`): the entry stays pinned and is sent to OSV. At most two
+    warnings per scan, each with a package count and up to 5 examples:
+    - Mismatch: the URL has the registry shape `<name>/-/<file>-<version>.tgz`, on any host, but the
+      name or version differs from the entry. Build metadata is ignored, aliases use the real name.
+    - Other source: not https on `registry.npmjs.org` or `registry.yarnpkg.com`, or not the registry
+      shape, or malformed. Shows hosts only.
+    - An entry can count in both. A missing `resolved` gives no warning. Credentials, query strings
+      and full URLs are never shown.
   - **lockfileVersion 1 is rejected with 422** ("regenerate with npm 7 or newer").
 - npm names stay exactly as written (OSV is case-sensitive for npm).
 
@@ -581,6 +591,7 @@ raw input value.
   - ranged dependencies are unverifiable and never sent to OSV
   - lockfile v2/v3 accepted, v1 → 422; a lockfile sent as package.json → 422
   - a manifest with no dependencies completes, with a warning in POST and GET
+  - a lockfile entry with a tarball URL keeps its findings, with a warning that shows only the host
   - more than 5000 dependencies → 413; the limit counts after dedupe and is inclusive
   - Content-Length over the limit (+ 64 KiB allowance) → 413 before parsing; a file exactly
     at the limit is accepted; a file over it within the allowance → 413 from the file check
@@ -958,3 +969,9 @@ exceptions; UTF-16 files with a BOM are decoded.
 - A lockfile sent as `package.json` is rejected instead of being parsed as a lockfile, so the format
   never changes silently. A manifest with no dependencies isn't an error, because a project may
   really have none; the scan completes with a warning.
+- Lockfile entries with an unexpected `resolved` URL are warned about, not made unverifiable, because
+  that would lose the findings of everyone using a private registry or mirror.
+  - A URL with a backslash is treated as malformed: Node reads `\` as `/`, so
+    `https://evil.example\@registry.npmjs.org/` downloads from `evil.example`.
+  - A bundled package that has a `resolved` URL is checked too. Otherwise `inBundle: true` could be
+    used to hide a wrong URL.

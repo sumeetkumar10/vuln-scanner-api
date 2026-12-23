@@ -41,6 +41,9 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   the log only. Error messages no longer echo long input in full.
 - Different spellings of one PyPI version, such as `1`, `1.0` and `v1`, are no longer reported as
   separate packages. The report keeps the first spelling. Local versions stay separate.
+- Concurrent scans that cache the same advisories no longer deadlock in PostgreSQL, which failed one of
+  them with a 500. If the advisories can't be cached for another reason, the scan now completes anyway
+  and logs a warning.
 - Git and file sources in `package-lock.json` are recognised whatever the case of the URL scheme.
 
 ### Security
@@ -57,6 +60,9 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
     characters, and the withdrawn-advisories warning lists up to 50 IDs.
   - Many wildcard specifiers on one line no longer take quadratic time.
   - Manifests are parsed in a worker thread, so other requests are answered meanwhile.
+- A failed database query no longer writes uploaded text (which can include credentials in URLs) or
+  advisory texts to the application log. The log of a failed scan has the traceback and the error types,
+  without the messages.
 - A small upload can no longer create hundreds of thousands of findings:
   - A scan with more than 10,000 findings (`MAX_FINDINGS_PER_SCAN`) fails with 413 and is saved as
     `failed` with the reason. Findings are never left out of a report.

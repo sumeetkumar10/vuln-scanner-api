@@ -30,6 +30,7 @@ from app.core.errors import (
     ScanFailedError,
     TooManyFindingsError,
 )
+from app.core.logging import traceback_without_messages
 from app.core.text import UNSTORABLE, is_storable
 from app.core.types import ScanStatus, Severity
 from app.db.models import Finding, Scan, ScanDependency
@@ -112,7 +113,7 @@ class ScanService:
             exc.extra.setdefault("scan_id", str(scan_id))
             raise
         except Exception as exc:
-            logger.exception("scan %s failed", scan_id)
+            logger.error("scan %s failed\n%s", scan_id, traceback_without_messages(exc))
             await self._mark_failed(scan_id, INTERNAL_ERROR)
             raise ScanFailedError(
                 "internal error while scanning; the scan was saved as failed",
@@ -177,9 +178,11 @@ class ScanService:
         try:
             async with self._sessions.begin() as session:
                 await ScanRepository(session).mark_failed(scan_id, reason)
-        except Exception:
+        except Exception as exc:
             # Never mask the original error; the scan stays pending.
-            logger.exception("could not mark scan %s as failed", scan_id)
+            logger.error(
+                "could not mark scan %s as failed\n%s", scan_id, traceback_without_messages(exc)
+            )
 
     # ------------------------------------------------------------------ read
 

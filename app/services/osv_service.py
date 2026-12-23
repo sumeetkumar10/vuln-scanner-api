@@ -4,7 +4,8 @@
    about as their public version (``query_version``).
 2. Cache lookup: a cached record is used if its ``modified`` is at least the one
    querybatch returned; otherwise (or if missing) it is fetched with ``get_vulns``.
-3. Fetched records are upserted into the cache (withdrawn ones too).
+3. Fetched records are upserted into the cache (withdrawn ones too). If the database refuses,
+   the scan goes on with the records it has, and a later scan fetches them again.
 4. IDs whose details returned 404 are reported as unavailable (kept, never dropped).
 5. Withdrawn advisories are removed from the per-dependency lists and reported apart.
 
@@ -18,6 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clients.osv import OsvClient, OsvQuery
@@ -76,8 +78,7 @@ class OsvService:
 
         details = await self._client.get_vulns(to_fetch, deadline=deadline)
         if details.records:
-            async with self._sessions.begin() as session:
-                await VulnCacheRepository(session).upsert_many(details.records.values())
+            await self._cache(details.records)
         records.update(details.records)
         logger.info(
             "OSV: %d ids, %d from cache, %d fetched, %d unavailable",
@@ -97,6 +98,20 @@ class OsvService:
             unavailable=set(details.missing),
             withdrawn=withdrawn,
         )
+
+    async def _cache(self, records: dict[str, JsonObject]) -> None:
+        try:
+            async with self._sessions.begin() as session:
+                await VulnCacheRepository(session).upsert_many(records.values())
+        except SQLAlchemyError as exc:
+            # The type only: a message could quote the advisories.
+            sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
+            logger.warning(
+                "OSV: could not cache %d fetched records: %s (SQLSTATE %s)",
+                len(records),
+                type(exc).__name__,
+                sqlstate,
+            )
 
 
 def _query(dep: ParsedDependency) -> OsvQuery:

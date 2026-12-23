@@ -22,8 +22,9 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 import semver
-from packaging.version import InvalidVersion, Version
+from packaging.version import Version
 
+from app.core.text import shorten
 from app.core.types import JsonObject
 from app.parsers.base import Ecosystem
 from app.services.osv_record import matching_affected, record_id
@@ -186,7 +187,8 @@ def _version_events(entry: JsonObject, vuln_id: str) -> list[JsonObject]:
     for version_range in ranges:
         if not isinstance(version_range, dict):
             continue
-        if version_range.get("type") not in _VERSION_RANGE_TYPES:
+        range_type = version_range.get("type")
+        if not isinstance(range_type, str) or range_type not in _VERSION_RANGE_TYPES:
             continue
         range_events = version_range.get("events")
         if isinstance(range_events, list):
@@ -199,7 +201,7 @@ def _parse(ecosystem: Ecosystem, version: str) -> Version | semver.Version | Non
         case Ecosystem.PYPI:
             try:
                 return Version(version)
-            except InvalidVersion:
+            except ValueError:  # InvalidVersion, or a number too long for int()
                 return None
         case Ecosystem.NPM:
             try:
@@ -253,7 +255,8 @@ def _recommend(
     warning: str | None = None
     if unparseable:
         warning = (
-            f"{vuln_id}: fixed version(s) {', '.join(map(repr, unparseable))} of {name} "
+            f"{vuln_id}: fixed version(s) {', '.join(repr(shorten(v)) for v in unparseable)} "
+            f"of {name} "
             f"can't be compared with installed {installed_version!r}"
         )
     if newer:

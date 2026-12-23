@@ -3,10 +3,13 @@
 1. ``query_batch`` lists (id, modified) per dependency. PyPI local versions are asked
    about as their public version (``query_version``).
 2. Cache lookup: a cached record is used if its ``modified`` is at least the one
-   querybatch returned; otherwise (or if missing) it is fetched with ``get_vulns``.
-3. Fetched records are upserted into the cache (withdrawn ones too). If the database refuses,
-   the scan goes on with the records it has, and a later scan fetches them again.
-4. IDs whose details returned 404 are reported as unavailable (kept, never dropped).
+   querybatch returned and it has the right id; otherwise (or if missing) it is fetched with
+   ``get_vulns``.
+3. Fetched records are upserted into the cache (withdrawn ones too), except any that the database
+   refuses. If the write fails, the scan goes on with the records it has. A later scan fetches
+   again what isn't cached.
+4. IDs whose details returned 404 or can't be read are reported as unavailable (kept, never
+   dropped).
 5. Withdrawn advisories are removed from the per-dependency lists and reported apart.
 
 Both OSV calls of one scan share a single ``Deadline`` (``OSV_TOTAL_TIMEOUT``).
@@ -26,7 +29,7 @@ from app.clients.osv import OsvClient, OsvQuery
 from app.core.types import JsonObject
 from app.parsers.base import ParsedDependency
 from app.repositories.vuln_cache_repository import VulnCacheRepository
-from app.services.osv_record import query_version
+from app.services.osv_record import query_version, record_id
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +40,8 @@ class OsvResult:
     # Every id is either in ``records`` or in ``unavailable``.
     vuln_ids: list[list[str]] = field(default_factory=list)
     records: dict[str, JsonObject] = field(default_factory=dict)
-    unavailable: set[str] = field(default_factory=set)  # details returned 404
+    unavailable: set[str] = field(default_factory=set)  # details returned 404 or are unreadable
+    unreadable: list[str] = field(default_factory=list)  # sorted; only the unreadable ones
     withdrawn: list[str] = field(default_factory=list)  # sorted; ignored, never reported
 
 
@@ -71,7 +75,11 @@ class OsvService:
         to_fetch: list[str] = []
         for vuln_id, modified in latest.items():
             row = cached.get(vuln_id)
-            if row is not None and _is_fresh(row.modified, modified):
+            if (
+                row is not None
+                and _is_fresh(row.modified, modified)
+                and record_id(row.data) == vuln_id
+            ):
                 records[vuln_id] = row.data
             else:
                 to_fetch.append(vuln_id)
@@ -81,11 +89,12 @@ class OsvService:
             await self._cache(details.records)
         records.update(details.records)
         logger.info(
-            "OSV: %d ids, %d from cache, %d fetched, %d unavailable",
+            "OSV: %d ids, %d from cache, %d fetched, %d unavailable, %d unreadable",
             len(latest),
             len(latest) - len(to_fetch),
             len(details.records),
             len(details.missing),
+            len(details.unreadable),
         )
 
         withdrawn = sorted(vuln_id for vuln_id, record in records.items() if _withdrawn(record))
@@ -95,7 +104,8 @@ class OsvService:
         return OsvResult(
             vuln_ids=[[ref.id for ref in refs if ref.id not in skip] for refs in refs_per_query],
             records={k: v for k, v in records.items() if k not in skip},
-            unavailable=set(details.missing),
+            unavailable={*details.missing, *details.unreadable},
+            unreadable=sorted(details.unreadable),
             withdrawn=withdrawn,
         )
 

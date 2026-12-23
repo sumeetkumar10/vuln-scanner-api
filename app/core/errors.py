@@ -75,6 +75,13 @@ class UpstreamUnavailableError(AppError):
     title = "Vulnerability database unavailable"
 
 
+class UnreadableResponseError(UpstreamUnavailableError):
+    """OSV answered, but with something we can't read or store.
+
+    For the details of a single advisory it is caught, and the finding is kept as UNKNOWN.
+    """
+
+
 class StorageFullError(AppError):
     """There is no room to receive an upload right now."""
 

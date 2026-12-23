@@ -49,6 +49,15 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   before parsing, including ones under other field names.
 - If temporary storage is full while an upload is being received, the response is a 503 with
   `Retry-After` instead of a 400.
+- An unexpected OSV response no longer looks like a clean result or fails the scan with a 500:
+  - An item in OSV's list of matches that has no `vulns` but something else, such as an error, was read
+    as "no vulnerabilities". It now fails the scan with a 502, and so does an advisory ID that can't be
+    stored.
+  - An advisory that can't be read (invalid JSON, a different ID, text PostgreSQL can't store) is
+    reported with severity `unknown` and a warning, instead of failing the scan. It isn't cached.
+  - A fixed version with thousands of digits, or a malformed range type, no longer fails the scan.
+- If PostgreSQL refuses to cache an advisory, the scan's other advisories are still cached. A cached
+  advisory whose ID doesn't match is fetched again.
 - Git and file sources in `package-lock.json` are recognised whatever the case of the URL scheme.
 
 ### Security
@@ -74,6 +83,9 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   - A scan also stops when OSV lists more than three times that many matches between packages and
     advisories, before any details are fetched.
   - Findings and reports are calculated in worker threads, so other requests are answered meanwhile.
+- The size of each OSV response is limited while it is read, after decompression: 8 MiB for a list of
+  matches (`OSV_MAX_BATCH_BYTES`) and 2 MiB for an advisory (`OSV_MAX_ADVISORY_BYTES`). A small
+  compressed response can no longer fill the memory.
 
 ## [1.0.0rc1] - 2026-12-22
 

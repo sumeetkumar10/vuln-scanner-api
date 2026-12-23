@@ -3,7 +3,7 @@
 Pure functions, no I/O. For one package:
 
 1. every OSV id that querybatch returned becomes a ``Candidate``: scored from its record,
-   or, when the details returned 404, kept as UNKNOWN "details unavailable"
+   or, when the details returned 404 or can't be read, kept as UNKNOWN "details unavailable"
    (never dropped);
 2. candidates that share an id or alias (transitively) form one group; the group keeps
    one finding (highest severity, then GHSA, then PYSEC, then lowest id), lists the
@@ -16,6 +16,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
 from app.core.limits import ParseLimits
+from app.core.text import shorten
 from app.core.types import JsonObject, Severity
 from app.core.warnings import WarningList
 from app.parsers.base import Ecosystem
@@ -26,7 +27,8 @@ from app.services.severity import SeverityResult
 DETAILS_UNAVAILABLE = "details unavailable"
 NO_SUMMARY = "(no summary)"
 _SUMMARY_MAX = 300
-_MAX_WITHDRAWN_SHOWN = 50
+_MAX_IDS_SHOWN = 50
+_MAX_ID_SHOWN = 30  # characters, so that 50 ids fit in one warning; real ids are shorter
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +83,7 @@ def candidate_from_record(
 
 
 def candidate_unavailable(vuln_id: str) -> Candidate:
-    """A querybatch id whose details returned 404: kept with UNKNOWN severity."""
+    """A querybatch id without readable details: kept with UNKNOWN severity."""
     return Candidate(
         vuln_id=vuln_id,
         keys=frozenset({vuln_id}),
@@ -196,10 +198,12 @@ def collect_warnings(
     findings: Iterable[FindingData] = (),
     withdrawn: Sequence[str] = (),
     *,
+    unreadable: Sequence[str] = (),
     omitted: int = 0,
     limit: int = ParseLimits.max_warnings,
 ) -> list[str]:
-    """The warnings to save: from the parser, the findings, then withdrawn advisories.
+    """The warnings to save: from the parser, the findings, then withdrawn and
+    unreadable advisories.
 
     Exact duplicates are removed. ``omitted`` is how many the parser already left out. Finding
     warnings over the limit are left out too, and the last line says how many in total.
@@ -209,9 +213,15 @@ def collect_warnings(
         for warning in finding.warnings:
             warnings.add(warning)
     if withdrawn:
-        shown = ", ".join(withdrawn[:_MAX_WITHDRAWN_SHOWN])
-        more = len(withdrawn) - _MAX_WITHDRAWN_SHOWN
+        warnings.add_scan_wide(f"ignored withdrawn advisories: {_id_list(withdrawn)}")
+    if unreadable:
         warnings.add_scan_wide(
-            f"ignored withdrawn advisories: {shown}{f' and {more} more' if more > 0 else ''}"
+            f"advisory details could not be read, reported as unknown: {_id_list(unreadable)}"
         )
     return warnings.stored()
+
+
+def _id_list(ids: Sequence[str]) -> str:
+    shown = ", ".join(shorten(vuln_id, _MAX_ID_SHOWN) for vuln_id in ids[:_MAX_IDS_SHOWN])
+    more = len(ids) - _MAX_IDS_SHOWN
+    return f"{shown} and {more} more" if more > 0 else shown

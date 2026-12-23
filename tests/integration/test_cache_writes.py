@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
@@ -206,6 +206,83 @@ async def test_failed_cache_write_does_not_fail_the_scan(
     assert len(osv_mock.fetched) == 6
     for later in (second, third):
         assert later.json()["packages"] == first.json()["packages"]
+
+
+@pytest.mark.parametrize("bad", [[0], [6], [1, 2, 5]], ids=["first", "last", "several"])
+async def test_only_the_refused_records_are_not_cached(
+    real_api: httpx.AsyncClient,
+    committed: Sessions,
+    osv_mock: OsvMock,
+    caplog: pytest.LogCaptureFixture,
+    bad: list[int],
+) -> None:
+    ids = [f"GHSA-{i}" for i in range(7)]
+    refused = [ids[i] for i in bad]
+    osv_mock.add("PyPI", "pkg", "1.0", *map(_record, ids))
+    listed = ", ".join(f"'{i}'" for i in refused)
+    async with _refusing(committed, "osv_vulnerabilities", f"id NOT IN ({listed})"):
+        with caplog.at_level(logging.INFO):
+            first = await _post(real_api)
+        assert first.status_code == 201, first.text
+        assert [f["id"] for f in first.json()["packages"][0]["findings"]] == ids
+        assert await _cached_ids(committed) == [i for i in ids if i not in refused]
+        [warning] = [r for r in caplog.records if r.levelno >= logging.WARNING and "cache" in r.msg]
+        assert f"{len(bad)} of 7 records" in warning.getMessage()
+        assert "SQLSTATE 23514" in warning.getMessage()
+        assert ADVISORY not in caplog.text
+
+        osv_mock.fetched.clear()
+        second = await _post(real_api)
+        assert sorted(osv_mock.fetched) == refused
+        assert second.json()["packages"] == first.json()["packages"]
+
+
+async def test_records_refused_by_the_driver_or_postgresql_are_skipped(
+    committed: Sessions,
+) -> None:
+    """The client filters these out already; the cache must not depend on that."""
+    good = [_record("GHSA-1"), _record("GHSA-5")]
+    bad = [
+        {**_record("GHSA-2"), "details": "a\x00b"},
+        {**_record("GHSA-3"), "details": "\ud800"},
+        {**_record("GHSA-4"), "score": float("nan")},
+        {**_record("GHSA-6"), "modified": "0001-01-01T00:00:00+14:00"},
+    ]
+    assert await _upsert(committed, [*bad, *good]) is None
+    assert await _cached_ids(committed) == ["GHSA-1", "GHSA-5"]
+
+
+async def test_cache_write_gives_up_when_everything_is_refused(
+    committed: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise a broken table would cost two statements per record, up to 30,000 records."""
+    monkeypatch.setattr("app.repositories.vuln_cache_repository._MAX_REFUSED", 3)
+    records = [_record(f"GHSA-{i:02}") for i in range(40)]
+    statements: list[str] = []
+
+    def count(*args: object) -> None:
+        statements.append(str(args[2]))
+
+    async with (
+        _refusing(committed, "osv_vulnerabilities", "false"),
+        committed.begin() as session,
+    ):
+        connection = (await session.connection()).sync_connection
+        assert connection is not None
+        event.listen(connection, "before_cursor_execute", count)
+        assert await VulnCacheRepository(session).upsert_many(records) == 0
+    assert sum(s.startswith("INSERT") for s in statements) < 15
+
+
+async def test_other_database_errors_are_not_retried_per_record(committed: Sessions) -> None:
+    """Such as a full disk or a lost connection: every record would fail in the same way."""
+    async with committed.begin() as session:
+        await session.execute(text("ALTER TABLE osv_vulnerabilities RENAME TO renamed"))
+    try:
+        assert await _upsert(committed, [_record("GHSA-1"), _record("GHSA-2")]) == "42P01"
+    finally:
+        async with committed.begin() as session:
+            await session.execute(text("ALTER TABLE renamed RENAME TO osv_vulnerabilities"))
 
 
 async def test_programming_error_in_the_cache_write_still_fails_the_scan(

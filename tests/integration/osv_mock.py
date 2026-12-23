@@ -3,7 +3,8 @@
 * querybatch answers each query from ``results``: by default the real capture in
   ``fixtures/osv/querybatch/real_response.json``; any other package has no vulns.
 * GET /v1/vulns/{id} serves ``records`` (test-provided), else the committed record
-  from ``fixtures/osv/vulns/`` or ``synthetic/``; ids in ``missing`` return 404.
+  from ``fixtures/osv/vulns/`` or ``synthetic/``; ids in ``missing`` return 404 and
+  ids in ``bodies`` return exactly those bytes.
 """
 
 import json
@@ -46,6 +47,7 @@ class OsvMock:
         self.results = _real_results()
         self.records: dict[str, JsonObject] = {}
         self.missing: set[str] = set()
+        self.bodies: dict[str, bytes] = {}
         self.queries: list[QueryKey] = []  # every query sent, in order
         self.fetched: list[str] = []  # every detail id requested, in order
         self.before_querybatch: Hook | None = None
@@ -86,6 +88,8 @@ class OsvMock:
         self.fetched.append(vuln_id)
         if vuln_id in self.missing:
             return httpx.Response(404, json={"code": 5, "message": "Bug not found."})
+        if vuln_id in self.bodies:
+            return httpx.Response(200, content=self.bodies[vuln_id])
         record = self.records.get(vuln_id) or _fixture_record(vuln_id)
         if record is None:
             raise AssertionError(f"test asked OSV for unknown id {vuln_id}")

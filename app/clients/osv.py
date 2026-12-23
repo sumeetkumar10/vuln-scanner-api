@@ -4,6 +4,9 @@
   ``next_page_token`` pagination. Stops when more matches are listed than a scan may have.
 * ``get_vuln`` / ``get_vulns``: GET /v1/vulns/{id} for full records, bounded concurrency.
 
+A response we can't read never looks like "no vulnerabilities": for querybatch it is an error, and
+``get_vulns`` lists the advisory as ``unreadable``.
+
 Every public call runs under one overall ``Deadline`` (``osv_total_timeout`` by
 default) covering all its retries, chunks and pages. Callers that make several
 calls under a single budget pass the same ``Deadline``.
@@ -12,23 +15,34 @@ Caching, withdrawn filtering and alias de-duplication live in the service layer.
 """
 
 import asyncio
-import json
+import logging
 import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Annotated, ClassVar
 from urllib.parse import quote
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
+from app.clients.responses import parse_storable_json, send_limited
 from app.clients.retry import Deadline, RetryPolicy, Sleep, send_with_retry
 from app.core.config import Settings
-from app.core.errors import TooManyFindingsError, UpstreamUnavailableError
+from app.core.errors import (
+    TooManyFindingsError,
+    UnreadableResponseError,
+    UpstreamUnavailableError,
+)
+from app.core.limits import MAX_ADVISORY_ID_LENGTH
+from app.core.text import UNSTORABLE, is_storable
 from app.core.types import JsonObject
+
+logger = logging.getLogger(__name__)
 
 QUERYBATCH_PATH = "/v1/querybatch"
 VULN_PATH = "/v1/vulns/{id}"
+_MAX_QUERIES = 1000  # OSV's limit per batch, and that of the osv_batch_size setting
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,18 +52,45 @@ class OsvQuery:
     version: str
 
 
+def _storable(text: str) -> str:
+    if not is_storable(text):
+        raise ValueError(UNSTORABLE)
+    return text
+
+
 class VulnRef(BaseModel):
-    id: str
+    id: Annotated[
+        str, Field(min_length=1, max_length=MAX_ADVISORY_ID_LENGTH), AfterValidator(_storable)
+    ]
     modified: datetime
 
 
-class _BatchResult(BaseModel):
-    vulns: list[VulnRef] = []
+class _Matches(BaseModel):
+    """An item with ``vulns``. Other keys are ignored."""
+
+    vulns: list[VulnRef]
     next_page_token: str | None = None
 
 
+class _NoMatches(BaseModel):
+    """``{}``, or only a token: nothing on this page, but the next one must be read.
+
+    Anything else without ``vulns``, such as ``{"error": ...}``, must not be read as clean.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    vulns: ClassVar[list[VulnRef]] = []
+    # Empty only if the key is missing: the default isn't validated.
+    next_page_token: Annotated[str, Field(min_length=1)] = ""
+
+
+type _BatchResult = _Matches | _NoMatches
+
+
 class _BatchResponse(BaseModel):
-    results: list[_BatchResult]
+    # The limit is there so that a huge list of tiny items isn't turned into objects.
+    results: Annotated[list[_BatchResult], Field(max_length=_MAX_QUERIES)]
 
 
 @dataclass(slots=True)
@@ -58,6 +99,8 @@ class VulnDetails:
     # IDs listed by querybatch whose detail lookup returned 404. The service keeps
     # these as findings with UNKNOWN severity ("details unavailable"), never drops them.
     missing: list[str] = field(default_factory=list)
+    # IDs whose details we can't read or store. Kept as findings in the same way.
+    unreadable: list[str] = field(default_factory=list)
 
 
 class OsvClient:
@@ -152,8 +195,14 @@ class OsvClient:
 
     async def _post_batch(self, bodies: list[JsonObject], deadline: Deadline) -> list[_BatchResult]:
         response = await send_with_retry(
-            lambda: self._http.post(
-                QUERYBATCH_PATH, json={"queries": bodies}, headers=self._headers
+            lambda: send_limited(
+                self._http,
+                "POST",
+                QUERYBATCH_PATH,
+                what="OSV querybatch",
+                max_bytes=self._settings.osv_max_batch_bytes,
+                headers=self._headers,
+                json={"queries": bodies},
             ),
             policy=self._policy,
             deadline=deadline,
@@ -165,11 +214,11 @@ class OsvClient:
         try:
             parsed = _BatchResponse.model_validate_json(response.content)
         except ValidationError as exc:
-            raise UpstreamUnavailableError(
+            raise UnreadableResponseError(
                 f"OSV querybatch: unexpected response ({exc.error_count()} validation errors)"
             ) from None
         if len(parsed.results) != len(bodies):
-            raise UpstreamUnavailableError(
+            raise UnreadableResponseError(
                 f"OSV querybatch: {len(parsed.results)} results for {len(bodies)} queries"
             )
         return parsed.results
@@ -179,7 +228,10 @@ class OsvClient:
     async def get_vuln(
         self, vuln_id: str, *, deadline: Deadline | None = None
     ) -> JsonObject | None:
-        """Full OSV record, or None if OSV returns 404 for this ID."""
+        """Full OSV record, or None if OSV returns 404 for this ID.
+
+        Raises ``UnreadableResponseError`` if the record can't be read or stored.
+        """
         deadline = deadline or self.new_deadline()
         async with deadline.enforce(f"OSV vuln {vuln_id}"):
             return await self._get_vuln(vuln_id, deadline)
@@ -187,7 +239,10 @@ class OsvClient:
     async def get_vulns(
         self, vuln_ids: Sequence[str], *, deadline: Deadline | None = None
     ) -> VulnDetails:
-        """Fetch many records with at most ``osv_detail_concurrency`` requests in flight."""
+        """Fetch many records with at most ``osv_detail_concurrency`` requests in flight.
+
+        An unreadable record doesn't affect the others. HTTP errors and timeouts fail the call.
+        """
         unique = list(dict.fromkeys(vuln_ids))
         details = VulnDetails()
         if not unique:
@@ -195,9 +250,16 @@ class OsvClient:
         deadline = deadline or self.new_deadline()
         semaphore = asyncio.Semaphore(self._settings.osv_detail_concurrency)
 
-        async def fetch(vuln_id: str) -> JsonObject | None:
+        async def fetch(vuln_id: str) -> JsonObject | str | None:
+            """The record, None for a 404, or why it is unreadable.
+
+            Not the exception itself: its traceback would keep the whole response in memory.
+            """
             async with semaphore:
-                return await self._get_vuln(vuln_id, deadline)
+                try:
+                    return await self._get_vuln(vuln_id, deadline)
+                except UnreadableResponseError as exc:
+                    return exc.detail
 
         try:
             async with deadline.enforce("OSV vuln details"), asyncio.TaskGroup() as group:
@@ -209,6 +271,9 @@ class OsvClient:
             record = task.result()
             if record is None:
                 details.missing.append(vuln_id)
+            elif isinstance(record, str):
+                logger.warning("advisory kept as unknown: %s", record)
+                details.unreadable.append(vuln_id)
             else:
                 details.records[vuln_id] = record
         return details
@@ -217,7 +282,14 @@ class OsvClient:
         what = f"OSV vuln {vuln_id}"
         path = VULN_PATH.format(id=quote(vuln_id, safe=""))
         response = await send_with_retry(
-            lambda: self._http.get(path, headers=self._headers),
+            lambda: send_limited(
+                self._http,
+                "GET",
+                path,
+                what=what,
+                max_bytes=self._settings.osv_max_advisory_bytes,
+                headers=self._headers,
+            ),
             policy=self._policy,
             deadline=deadline,
             what=what,
@@ -227,16 +299,15 @@ class OsvClient:
         if response.status_code == 404:
             return None
         _raise_for_status(response, what)
-        try:
-            record = response.json()
-        except json.JSONDecodeError:
-            raise UpstreamUnavailableError(f"{what}: response is not valid JSON") from None
+        record = parse_storable_json(response.content, what)
         if not (
             isinstance(record, dict)
             and isinstance(record.get("id"), str)
             and isinstance(record.get("modified"), str)
         ):
-            raise UpstreamUnavailableError(f"{what}: record lacks 'id' or 'modified'")
+            raise UnreadableResponseError(f"{what}: record lacks 'id' or 'modified'")
+        if record["id"] != vuln_id:
+            raise UnreadableResponseError(f"{what}: record has a different id")
         return record
 
 

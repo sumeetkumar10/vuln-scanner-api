@@ -103,10 +103,12 @@ POST /api/v1/scans (multipart: file, optional format=)
                  local part): chunks of ≤1000; queries with next_page_token are re-sent
                  with page_token until none remain; stops at more than 3 *
                  MAX_FINDINGS_PER_SCAN matches → 413, scan failed
-              b. cache read (own short tx): hit if cached.modified >= modified,
+              b. cache read (own short tx): hit if cached.modified >= modified and the id matches,
                  else OsvClient.get_vulns (bounded concurrency) → upsert (own short tx;
-                 if the database refuses, a warning is logged and the scan goes on)
-              c. IDs whose details return 404 → unavailable (kept, never dropped)
+                 a record the database refuses is skipped; if the write fails, a warning is
+                 logged and the scan goes on)
+              c. IDs whose details return 404 or can't be read → unavailable (kept, never
+                 dropped); the unreadable ones are listed in a warning
               d. withdrawn advisories removed (cached, never reported; listed in a warning)
          5. services/findings.py, per package, in a worker thread; more than
             MAX_FINDINGS_PER_SCAN findings → 413, scan failed:
@@ -123,7 +125,7 @@ GET /api/v1/scans/{id} → ScanRepository.get_with_findings() → ScanReport (40
 
 Any failure after tx A marks the scan `failed` in a new transaction
 (`ScanRepository.mark_failed`):
-- OSV failure (retries exhausted, deadline passed, bad response) → `UpstreamUnavailableError`
+- OSV failure (retries exhausted, deadline passed, unreadable batch response) → `UpstreamUnavailableError`
   → 502; the error column holds its (sanitized) detail.
 - Too many findings or matches → `TooManyFindingsError` → 413; the error column holds its detail.
 - Any other exception → 500 `ScanFailedError`; error "internal error" (the traceback is only
@@ -145,7 +147,7 @@ vuln-scanner-api/
 │   ├── core/
 │   │   ├── config.py              # pydantic-settings: all URLs, timeouts, limits
 │   │   ├── errors.py              # domain exceptions → problem+json (the only HTTP mapping)
-│   │   ├── limits.py              # ParseLimits: defaults of the parsing limits (milestone 3)
+│   │   ├── limits.py              # ParseLimits, longest advisory id (milestone 3)
 │   │   ├── logging.py
 │   │   ├── text.py                # storable text, shortening echoed input (milestone 3)
 │   │   ├── warnings.py            # WarningList: the capped scan warnings (milestone 3)
@@ -177,6 +179,7 @@ vuln-scanner-api/
 │   │   └── package_lock_json.py   # npm lockfile v2 / v3
 │   ├── clients/
 │   │   ├── osv.py                 # OsvClient: query_batch, get_vuln, get_vulns
+│   │   ├── responses.py           # size-limited reading, storable JSON (milestone 3)
 │   │   └── retry.py               # backoff + jitter, Retry-After, Deadline
 │   ├── repositories/              # scan_repository, vuln_cache_repository; never commit (step 5)
 │   └── db/
@@ -355,9 +358,26 @@ class ManifestParser(Protocol):
   (PyPI only, and only if the version is valid PEP 440). `2.6.0+cu118` sorts above `2.6.0`, so
   OSV would leave out advisories with `last_affected: 2.6.0`. The report, the database and the
   fix comparison keep the version as written.
-- **`get_vuln(id)`** returns the raw record, or `None` on 404.
+  - Each item must be `{}` (no vulnerabilities), have a valid `vulns` (extra keys are ignored), or
+    have only a non-empty `next_page_token` (nothing on this page, so the next one is read). Anything
+    else, such as `{"error": …}`, is a 502.
+  - An advisory ID that is empty, over 255 characters (`MAX_ADVISORY_ID_LENGTH`, so that it fits the
+    indexes), or has a NUL or lone surrogate is a 502.
+- **`get_vuln(id)`** returns the raw record, or `None` on 404. It raises `UnreadableResponseError`, a
+  kind of `UpstreamUnavailableError`, if the record can't be read.
 - **`get_vulns(ids)`** has at most `OSV_DETAIL_CONCURRENCY` (10) requests in flight. It returns
-  `VulnDetails(records, missing)`, where `missing` holds the IDs that returned 404.
+  `VulnDetails(records, missing, unreadable)`. `missing` holds the IDs that returned 404,
+  `unreadable` those whose record can't be read. HTTP errors and timeouts still fail the call.
+- **Unreadable record** (`responses.py`): invalid JSON or UTF-8, NaN, infinity or a number that is too
+  large, more than 100 levels of nesting, not an object, no text `id` or `modified`, a different `id`
+  than requested, a NUL or lone surrogate anywhere, or over the size limit. It isn't retried.
+  Wrongly shaped fields inside a record are still treated as missing (below).
+- **Response size:** `OSV_MAX_BATCH_BYTES` (8 MiB) → 502; `OSV_MAX_ADVISORY_BYTES` (2 MiB) →
+  unreadable. Checked while reading, for the bytes received and for the unpacked body.
+  - Only gzip is requested, and it is unpacked here with an output limit: httpx unpacks each chunk
+    completely, so a 60 KB chunk could become 60 MB before its size is known.
+  - Reading is part of the attempt, so a connection lost halfway is retried. Every response is closed
+    before the next attempt; the body of an error status isn't read.
 - **Retries:**
   - Retried: 429, 500, 502, 503, 504, timeouts, network and protocol errors.
   - Backoff with full jitter: `random(0, min(OSV_BACKOFF_MAX, OSV_BACKOFF_BASE·2^attempt))`,
@@ -420,7 +440,7 @@ class ManifestParser(Protocol):
   cache but are never reported; the scan gets one warning listing their IDs
   (`ignored withdrawn advisories: …`). A malformed `withdrawn` is logged and treated as not
   withdrawn, so it can't hide a finding.
-- **Details unavailable:** when an ID from querybatch returns 404, it is kept as a finding with
+- **Details unavailable:** when an ID from querybatch returns 404 or an unreadable record, it is kept as a finding with
   severity UNKNOWN, summary "details unavailable", `severity_source="unavailable"`, no
   fixed versions, `recommended_fix` null and `fix_available` null (unknown;
   `fixed_versions.unavailable()`). It counts under `unknown` in the summary.
@@ -445,7 +465,9 @@ class ManifestParser(Protocol):
 - **Scan warnings** (persisted in `scans.warnings`, in this order, exact duplicates removed):
   parser warnings, then each kept finding's warnings (the merged version-comparison warning
   under the kept ID plus every group member's own `FixInfo.warning`, e.g. one copy's
-  "no affected[] entry"), then the withdrawn-advisories warning (up to 50 IDs, then "and N more").
+  "no affected[] entry"), then the withdrawn-advisories warning, then the unreadable-advisories
+  warning (`advisory details could not be read, reported as unknown: …`). Both list up to 50 IDs, then
+  "and N more", and are never left out. A 404 gives no warning.
   Parser and finding warnings share the limit of `MAX_WARNINGS_PER_SCAN`. If any were left out, the
   last line is `N more warnings not shown`.
 - **Reproducibility:** severity and fixes are copied onto each finding, so a past report stays
@@ -536,10 +558,14 @@ short cache transactions.
 - `VulnCacheRepository.get_many(ids)` returns the cached records among `ids`.
 - `VulnCacheRepository.upsert_many(records)`: `INSERT … ON CONFLICT (id) DO UPDATE … WHERE
   excluded.modified >= osv_vulnerabilities.modified`, so a record is never replaced by an older
-  one. Duplicate ids in one batch keep the newest. A record without an id, or with a missing,
-  invalid or timezone-less `modified` (or an invalid `withdrawn`), is not cached and is logged;
+  one, unless the stored record has a different id than its key. Duplicate ids in one batch keep the
+  newest. A record without an id, or with a missing, invalid or timezone-less `modified` (or an
+  invalid `withdrawn`), is not cached and is logged;
   the scan still uses it. Statements are chunked at 1000 rows/ids. Rows are sorted by id before
   chunking, so concurrent transactions lock them in the same order and can't deadlock.
+  Each chunk has its own savepoint. If the database refuses a value in it (SQLSTATE class 22, 23 or
+  54, or a value the driver can't send), the chunk is undone and written in halves until only the
+  refused record is left out. After 100 refused records the rest isn't tried. Other errors are raised.
 
 ## API shape (report, step 6)
 
@@ -589,7 +615,7 @@ ScanReport { id, status, error, filename, format, ecosystem, created_at, complet
 | 404 | unknown scan id (or unknown route) |
 | 500 | unexpected error; if the scan was already saved it is `failed` and the body carries `scan_id`; the details are only logged |
 | 503 | temporary storage is full (ENOSPC or EDQUOT) while an upload is being received; nothing is saved; `Retry-After: 5` |
-| 502 | OSV unavailable, or the overall deadline passed; the scan is `failed`; body carries `scan_id` |
+| 502 | OSV unavailable, a batch response that can't be read or is too large, or the overall deadline passed; the scan is `failed`; body carries `scan_id` |
 
 **Body limit (step 7):** the middleware wraps `receive` and counts the body bytes of every
 request (with or without `Content-Length`). Past the limit the wrapped `receive` raises;
@@ -664,6 +690,11 @@ raw input value.
     row until PostgreSQL reports both writers as waiting, so the test doesn't depend on timing
   - a refused cache write doesn't fail the scan; a cancelled one does; failed queries log no values.
     These tests use the app's own engine, real commits and a throwaway database
+  - unexpected OSV responses (F15): each unreadable batch item → 502; each unreadable advisory →
+    UNKNOWN while the others keep their severity; size limits exactly at and one over, plain and gzip; a
+    bomb is never unpacked; every response closed across retries
+  - randomly damaged advisories (fixed seeds) never raise, neither when scored nor when saved
+  - a record PostgreSQL refuses is the only one not cached; a cached record with a wrong id is replaced
   - upload storage (F11): every file of the form is closed before parsing and before OSV, on every early
     exit and on cancellation; the upload isn't in memory during the OSV wait; a full disk (`/dev/full`)
     gives 503, malformed multipart still 400
@@ -1116,3 +1147,17 @@ exceptions; UTF-16 files with a BOM are decoded.
 - Checked in the real container with an OSV that takes 8 s and 12 overlapping 2 MB uploads: 8 succeeded
   and 4 got a 400 before, all 12 succeed now. The same with a small file plus 1.9 MB under another field
   name.
+
+**2026-12-23: milestone 3, unexpected OSV responses (F15a)**
+- F15 is split: this part is about responses we can't read, F15b about memory when a scan needs many
+  advisories.
+- An item with only a `next_page_token` isn't treated as unreadable, because the next page gives the
+  answer. A null or empty token without `vulns` is a 502.
+- Response limits: a match takes about 75 bytes in real responses, so the 30,000 matches a scan can have
+  take about 2.3 MB, even if one response had them all. 8 MiB leaves room for page tokens. The largest
+  of about 190 real advisories we have has 13 KB, so 2 MiB is 150 times that. It is generous because an
+  advisory over it loses its severity.
+  - Raising `MAX_FINDINGS_PER_SCAN` a lot can also need a higher `OSV_MAX_BATCH_BYTES`.
+- A record that is read but that PostgreSQL still refuses is used for the scan and only not cached.
+- `severity.py` needed no change: 180,000 mutated CVSS vectors gave only errors it already handles. In
+  `fixed_versions.py`, a range `type` that is a list or object also raised; it is ignored now.

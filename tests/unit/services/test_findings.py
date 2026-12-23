@@ -251,3 +251,20 @@ def test_summarize_counts_every_severity_including_none() -> None:
 def test_collect_warnings_parser_first_deduped_in_order() -> None:
     findings = [_finding(Severity.LOW, ("w1", "w2")), _finding(Severity.LOW, ("w1", "w3"))]
     assert collect_warnings(["parser", "w2"], findings) == ["parser", "w2", "w1", "w3"]
+
+
+def test_unreadable_advisories_are_always_listed() -> None:
+    findings = [_finding(Severity.LOW, ("w1", "w2"))]
+    assert collect_warnings(["parser"], findings, ["W"], unreadable=["A", "B"], limit=1) == [
+        "parser",
+        "ignored withdrawn advisories: W",
+        "advisory details could not be read, reported as unknown: A, B",
+        "2 more warnings not shown",
+    ]
+
+
+def test_long_list_of_unreadable_advisories_stays_complete() -> None:
+    ids = [f"{i:02}{'X' * 253}" for i in range(60)]
+    [warning] = collect_warnings([], unreadable=ids)
+    assert warning.endswith(" and 10 more")
+    assert "49XXX" in warning

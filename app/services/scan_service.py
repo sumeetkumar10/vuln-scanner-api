@@ -131,7 +131,7 @@ class ScanService:
         )
 
         ordered = [f for dep in pinned for f in by_key[_key(dep)]]
-        warnings = self._warnings(manifest, ordered, osv.withdrawn)
+        warnings = self._warnings(manifest, ordered, osv.withdrawn, osv.unreadable)
         counts = summarize(
             total_packages=len(manifest.dependencies),
             unverifiable_packages=len(manifest.dependencies) - len(pinned),
@@ -168,11 +168,13 @@ class ScanService:
         manifest: ParsedManifest,
         findings: Sequence[FindingData] = (),
         withdrawn: Sequence[str] = (),
+        unreadable: Sequence[str] = (),
     ) -> list[str]:
         return collect_warnings(
             manifest.warnings,
             findings,
             withdrawn,
+            unreadable=unreadable,
             omitted=manifest.omitted_warnings,
             limit=self._settings.max_warnings_per_scan,
         )
@@ -266,7 +268,7 @@ def _findings_by_dependency(
                 vid, osv.records[vid], dep.ecosystem, dep.normalized_name, dep.version
             )
             if vid in osv.records
-            # 404 details, or (defensively) anything else without a record: kept as UNKNOWN.
+            # 404 or unreadable details, or (defensively) no record for another reason: UNKNOWN.
             else candidate_unavailable(vid)
             for vid in vuln_ids
         ]

@@ -314,3 +314,58 @@ def test_is_major_upgrade(
 )
 def test_highest_version(ecosystem: Ecosystem, versions: list[str], expected: str | None) -> None:
     assert highest_version(ecosystem, versions) == expected
+
+
+# ------------------------------------------------------------------ hostile values (F15a)
+
+HUGE = "9" * 5_000
+
+
+@pytest.mark.parametrize(
+    ("ecosystem", "huge"),
+    [
+        (Ecosystem.PYPI, HUGE),
+        (Ecosystem.PYPI, f"1.0+{HUGE}"),
+        (Ecosystem.PYPI, f"{HUGE}!1.0"),
+        (Ecosystem.NPM, f"{HUGE}.0.0"),
+        (Ecosystem.NPM, f"1.0.0-{HUGE}"),
+    ],
+    ids=["pypi", "pypi-local", "pypi-epoch", "npm", "npm-prerelease"],
+)
+def test_version_with_5000_digits_is_not_comparable(ecosystem: Ecosystem, huge: str) -> None:
+    def record(*fixed: str) -> JsonObject:
+        events = [*({"fixed": version} for version in fixed), {"last_affected": huge}]
+        return {
+            "id": "X",
+            "affected": [
+                {
+                    "package": {"ecosystem": ecosystem.value, "name": "p"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": events}],
+                }
+            ],
+        }
+
+    alone = extract(record(huge), ecosystem, "p", "1.0.0")
+    assert (alone.fixed, alone.last_affected) == ((huge,), (huge,))
+    assert (alone.recommended_fix, alone.fix_available) == (None, None)
+    assert alone.warning is not None
+    assert "can't be compared with installed '1.0.0'" in alone.warning
+    assert len(alone.warning) < 500
+
+    with_a_real_fix = extract(record(huge, "1.0.1"), ecosystem, "p", "1.0.0")
+    assert with_a_real_fix.fixed == ("1.0.1", huge)
+    assert (with_a_real_fix.recommended_fix, with_a_real_fix.fix_available) == ("1.0.1", True)
+
+    assert is_major_upgrade(ecosystem, "1.0.0", huge) is None
+    assert highest_version(ecosystem, [huge, "1.0.1"]) == "1.0.1"
+
+
+@pytest.mark.parametrize("range_type", [[], {}, ["ECOSYSTEM"], None, 1])
+def test_range_type_that_is_not_text_is_ignored(range_type: object) -> None:
+    ranges = [
+        {"type": range_type, "events": [{"fixed": "3.0"}]},
+        {"type": "ECOSYSTEM", "events": [{"fixed": "2.0"}]},
+    ]
+    package = {"ecosystem": "PyPI", "name": "p"}
+    record: JsonObject = {"id": "X", "affected": [{"package": package, "ranges": ranges}]}
+    assert extract(record, Ecosystem.PYPI, "p", "1.0").fixed == ("2.0",)

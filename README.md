@@ -159,7 +159,7 @@ All errors are `application/problem+json` ([RFC 7807](https://www.rfc-editor.org
 | 415 | Unknown manifest format |
 | 422 | Malformed or undecodable manifest, `package-lock.json` v1, a `package-lock.json` sent as `package.json`, a `requirements.txt` line over 32,768 characters, text or a file name that can't be stored or is too long (see [Limits on text](#limits-on-text)), or an invalid request |
 | 404 | Unknown scan id |
-| 502 | OSV unreachable or too slow. The scan is saved as `failed`, and the body carries `scan_id`. |
+| 502 | OSV unreachable or too slow, or its list of matching advisories can't be read. The scan is saved as `failed`, and the body carries `scan_id`. |
 | 503 | The temporary storage for uploads is full. Nothing was saved; try again after `Retry-After` seconds. |
 | 500 | Unexpected error. If the scan was already saved, it is `failed` and the body carries `scan_id`. The details are only in the server log. |
 
@@ -229,8 +229,12 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
 ## Key design decisions
 
 **Never under-report.**
-- If an advisory ID comes back from OSV but its details can't be fetched (404), the finding
-  is still reported with severity `unknown`. It is never dropped.
+- If an advisory ID comes back from OSV but its details don't exist (404) or can't be read, the
+  finding is still reported with severity `unknown`. It is never dropped, and the other advisories
+  aren't affected. Details that can't be read (invalid or oversized JSON, a different ID, text that
+  PostgreSQL can't store) also give a warning and aren't cached.
+- An answer that isn't clearly "no vulnerabilities" fails the scan, for example an error in place of
+  a package's list of advisories.
 - `fix_available` has three states, so "unknown" is never presented as "no fix".
 - A malformed field in one advisory is logged and treated as missing. It never fails the
   scan or hides the finding.
@@ -265,6 +269,7 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
 - Each cached record is checked against the `modified` timestamp that OSV's batch query
   returns. A stale record is refetched, so the cache can't serve outdated data. The batch
   query itself is never cached.
+- If PostgreSQL refuses a record, only that one isn't cached.
 
 **Reproducible reports.**
 - Severity, CVSS data and fix information are copied onto each finding when the scan runs.
@@ -290,6 +295,8 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
   scans waiting on OSV don't use up `/tmp`.
 - OSV calls run under one overall deadline, with retries, jittered backoff, `Retry-After`
   support and bounded concurrency.
+- The size of each OSV response is limited while it is read and unpacked (8 MiB for a list of
+  matches, 2 MiB for an advisory), so a compressed bomb is never unpacked in memory.
 
 ## Testing
 
@@ -424,6 +431,8 @@ All settings are environment variables, read by
 | `DATABASE_URL` | `postgresql+asyncpg://vuln:vuln@localhost:5432/vuln_scanner` |
 | `OSV_BASE_URL` | `https://api.osv.dev` |
 | `OSV_TOTAL_TIMEOUT` | `60` seconds per scan's OSV calls |
+| `OSV_MAX_BATCH_BYTES` | `8388608` (8 MiB) per list of matches; over it the scan fails |
+| `OSV_MAX_ADVISORY_BYTES` | `2097152` (2 MiB) per advisory; over it the finding is `unknown` |
 | `MAX_UPLOAD_BYTES` | `2097152` (2 MiB) |
 | `MAX_DEPENDENCIES_PER_SCAN` | `5000`, after deduplication |
 | `MAX_MANIFEST_ENTRIES` | `30000`, before deduplication |

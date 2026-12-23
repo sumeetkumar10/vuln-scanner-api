@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     osv_detail_concurrency: PositiveInt = 10
     osv_batch_size: int = Field(default=1000, ge=1, le=1000)
     osv_max_pages: PositiveInt = 50
+    # Size of one response, after decompression. A batch over it fails the scan; an advisory over it
+    # is reported as UNKNOWN. 30,000 matches (the most a scan can have) take about 2.3 MB, and the
+    # largest real advisory we have seen has 13 KB.
+    osv_max_batch_bytes: PositiveInt = 8 * 1024 * 1024
+    osv_max_advisory_bytes: PositiveInt = 2 * 1024 * 1024
     osv_user_agent: str = Field(default_factory=_default_user_agent)
     # Human-readable advisory page linked from each finding ({id} is the OSV id).
     osv_vuln_url_template: str = "https://osv.dev/vulnerability/{id}"

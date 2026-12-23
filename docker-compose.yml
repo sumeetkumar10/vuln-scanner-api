@@ -41,7 +41,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
-    # Root filesystem is read-only; uploads over 1 MiB are spooled to /tmp.
+    # Root filesystem is read-only; uploads over 1 MiB are spooled to
+    # /tmp while they are being received.
     tmpfs:
       - /tmp:size=16m,mode=1777
     ports:

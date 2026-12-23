@@ -22,6 +22,7 @@ _PROBLEMS = {
         422: "Malformed or undecodable manifest, text that can't be stored, or invalid request",
         500: "Unexpected error",
         502: "OSV unavailable; the scan is saved as failed (see scan_id)",
+        503: "Temporary storage for uploads is full; retry after Retry-After seconds",
     }.items()
 }
 
@@ -42,15 +43,29 @@ async def create_scan(
     settings: Annotated[Settings, Depends(get_app_settings)],
     format_name: Annotated[str | None, Form(alias="format")] = None,
 ) -> ScanReport:
-    limit = settings.max_upload_bytes
-    content = await file.read(limit + 1)
-    if len(content) > limit:
-        raise PayloadTooLargeError(f"upload is larger than {limit} bytes")
     report = await service.create_scan(
-        content, filename=file.filename or "", format_name=format_name or None
+        # Not in a variable, which would keep the upload in memory until the scan is done.
+        await _read_and_release(request, file, settings.max_upload_bytes),
+        filename=file.filename or "",
+        format_name=format_name or None,
     )
     response.headers["Location"] = str(request.url_for("get_scan", scan_id=str(report.id)))
     return report
+
+
+async def _read_and_release(request: Request, file: UploadFile, limit: int) -> bytes:
+    """Read the file, then close every file of the form, whatever its field name.
+
+    FastAPI closes them only after the response. Until then each one over 1 MiB takes up temporary
+    storage, and a scan can wait on OSV for a minute.
+    """
+    try:
+        content = await file.read(limit + 1)
+    finally:
+        await request.close()
+    if len(content) > limit:
+        raise PayloadTooLargeError(f"upload is larger than {limit} bytes")
+    return content
 
 
 @router.get(

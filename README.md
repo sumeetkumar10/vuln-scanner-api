@@ -160,6 +160,7 @@ All errors are `application/problem+json` ([RFC 7807](https://www.rfc-editor.org
 | 422 | Malformed or undecodable manifest, `package-lock.json` v1, a `package-lock.json` sent as `package.json`, a `requirements.txt` line over 32,768 characters, text or a file name that can't be stored or is too long (see [Limits on text](#limits-on-text)), or an invalid request |
 | 404 | Unknown scan id |
 | 502 | OSV unreachable or too slow. The scan is saved as `failed`, and the body carries `scan_id`. |
+| 503 | The temporary storage for uploads is full. Nothing was saved; try again after `Retry-After` seconds. |
 | 500 | Unexpected error. If the scan was already saved, it is `failed` and the body carries `scan_id`. The details are only in the server log. |
 
 #### Limits on size
@@ -285,6 +286,8 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
   any advisory details are fetched.
 - Manifests are parsed, and findings and reports calculated, in worker threads, so a slow scan holds
   up other requests less.
+- An upload is removed from temporary storage and from memory as soon as it is read and parsed, so
+  scans waiting on OSV don't use up `/tmp`.
 - OSV calls run under one overall deadline, with retries, jittered backoff, `Retry-After`
   support and bounded concurrency.
 
@@ -378,7 +381,9 @@ disagree with it, and the release workflow refuses a tag that isn't `v` + that v
   `status`, so a background worker can be added without changing the schema.
 - **Run it behind a proxy with its own upload limit.** The app enforces its body limit
   itself, but a reverse proxy should reject oversized uploads first (for example nginx
-  `client_max_body_size`) and handle TLS and slow clients.
+  `client_max_body_size`) and handle TLS and slow clients. Many slow uploads at the same time can
+  fill the API's `/tmp` (16 MiB in Compose); new uploads then get a 503 until some finish. A proxy
+  that buffers requests, or limits them per client, prevents that.
 - **`recommended_version` is not range-verified.**
   - Findings store their fixed versions, not their full affected ranges.
   - An advisory with several affected ranges could in principle still affect the highest

@@ -85,7 +85,9 @@ POST /api/v1/scans (multipart: file, optional format=)
  │                                Content-Length > limit → 413 before the body is read;
  │                                otherwise bytes are counted as they arrive (chunked
  │                                uploads too) and reading stops at the limit → 413
- └─ api/v1/scans.py               file > MAX_UPLOAD_BYTES (within the multipart allowance) → 413
+ ├─ FastAPI receives the form     files over 1 MiB are spooled to /tmp; storage full → 503
+ └─ api/v1/scans.py               file > MAX_UPLOAD_BYTES (within the multipart allowance) → 413;
+     │                            every file of the form is closed before parsing
      └─ services/scan_service.py  ScanService.create_scan()
          1. parsers.default_registry.parse(content, filename, format_name)
               decode (UTF-8 / UTF-16 with BOM) → detect → parse → dedupe
@@ -586,6 +588,7 @@ ScanReport { id, status, error, filename, format, ecosystem, created_at, complet
 | 422 | malformed content, a requirements.txt line over `MAX_REQUIREMENT_LINE_LENGTH` (32,768 characters), an undecodable file, package-lock v1, a package-lock.json sent as package.json, text that can't be stored or is too long, a bad upload file name, or an invalid request (no file, scan id not a UUID) |
 | 404 | unknown scan id (or unknown route) |
 | 500 | unexpected error; if the scan was already saved it is `failed` and the body carries `scan_id`; the details are only logged |
+| 503 | temporary storage is full (ENOSPC or EDQUOT) while an upload is being received; nothing is saved; `Retry-After: 5` |
 | 502 | OSV unavailable, or the overall deadline passed; the scan is `failed`; body carries `scan_id` |
 
 **Body limit (step 7):** the middleware wraps `receive` and counts the body bytes of every
@@ -661,6 +664,9 @@ raw input value.
     row until PostgreSQL reports both writers as waiting, so the test doesn't depend on timing
   - a refused cache write doesn't fail the scan; a cancelled one does; failed queries log no values.
     These tests use the app's own engine, real commits and a throwaway database
+  - upload storage (F11): every file of the form is closed before parsing and before OSV, on every early
+    exit and on cancellation; the upload isn't in memory during the OSV wait; a full disk (`/dev/full`)
+    gives 503, malformed multipart still 400
   - scan-wide warnings are kept when the warning limit is passed, in POST, GET and failed scans
   - Content-Length over the limit (+ 64 KiB allowance) → 413 before parsing; a file exactly
     at the limit is accepted; a file over it within the allowance → 413 from the file check
@@ -1094,3 +1100,19 @@ exceptions; UTF-16 files with a BOM are decoded.
 - The log of a failed scan has the traceback and error types but no messages, for every kind of error. A
   bug is a little harder to diagnose, but a message can quote uploaded text.
 - PostgreSQL's own server log can still quote rows; that is a setting of the database, not of the app.
+
+**2026-12-23: milestone 3, upload storage (F11)**
+- FastAPI closes a form's files only after the response, so the route closes the whole form itself, right
+  after reading the file. A file under a field name we don't use is spooled too, so closing only `file`
+  wouldn't be enough.
+- The size of the Compose tmpfs (16 MiB) stays the same.
+- Remaining limit: several slow uploads that are being received at once can still fill `/tmp`. Eight of
+  2 MB are enough, and further ones get a 503 until some finish. The app can't prevent that; it needs a
+  reverse proxy that buffers requests or limits them per client, or rate limiting.
+- FastAPI reports any error while receiving a form as a 400, with the original error as its cause.
+  `errors.py` turns it into a 503 only if that cause is ENOSPC or EDQUOT.
+  The 503 doesn't set `Connection: close`: a client that is still sending would get a connection reset
+  instead of the response. uvicorn discards the rest of the body.
+- Checked in the real container with an OSV that takes 8 s and 12 overlapping 2 MB uploads: 8 succeeded
+  and 4 got a 400 before, all 12 succeed now. The same with a small file plus 1.9 MB under another field
+  name.

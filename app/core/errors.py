@@ -6,6 +6,7 @@ exceptions (``AppError``), request validation errors and Starlette HTTP errors
 becomes a generic 500, and the details only go to the log.
 """
 
+import errno
 import logging
 from http import HTTPStatus
 
@@ -21,6 +22,9 @@ logger = logging.getLogger(__name__)
 PROBLEM_JSON = "application/problem+json"
 # A backstop: messages shorten the input they echo, so that they stay complete.
 _MAX_DETAIL = 1_000
+# Seconds. Uploads hold temporary storage only while they are being received.
+_STORAGE_RETRY_AFTER = 5
+_NO_SPACE = frozenset({errno.ENOSPC, errno.EDQUOT})
 
 
 class AppError(Exception):
@@ -69,6 +73,13 @@ class InvalidUploadError(AppError):
 class UpstreamUnavailableError(AppError):
     status_code = status.HTTP_502_BAD_GATEWAY
     title = "Vulnerability database unavailable"
+
+
+class StorageFullError(AppError):
+    """There is no room to receive an upload right now."""
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    title = "Temporary storage full"
 
 
 class ScanFailedError(AppError):
@@ -126,9 +137,26 @@ async def _validation_error_handler(_: Request, exc: Exception) -> JSONResponse:
 async def _http_error_handler(_: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, StarletteHTTPException):  # the handler is registered for this type only
         raise TypeError(f"unexpected exception type {type(exc).__name__}") from exc
+    # FastAPI turns every error while it receives a form into a 400, with the error as the cause.
+    if exc.status_code == status.HTTP_400_BAD_REQUEST and _is_no_space(exc.__cause__):
+        return _storage_full_response()
     response = problem(exc.status_code, _reason(exc.status_code), str(exc.detail))
     if exc.headers:
         response.headers.update(exc.headers)
+    return response
+
+
+def _is_no_space(exc: BaseException | None) -> bool:
+    return isinstance(exc, OSError) and exc.errno in _NO_SPACE
+
+
+def _storage_full_response() -> JSONResponse:
+    logger.warning("upload refused: temporary storage is full")
+    response = problem_response(
+        StorageFullError("no temporary storage left to receive the upload; try again later")
+    )
+    response.headers["Retry-After"] = str(_STORAGE_RETRY_AFTER)
+    # Not "Connection: close": a client that is still sending would get a reset instead of this.
     return response
 
 

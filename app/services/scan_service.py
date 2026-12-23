@@ -6,6 +6,8 @@ Transactions (this service owns the scan's; OsvService owns its cache transactio
 * no transaction is held while OSV is queried;
 * tx B: findings, counts, warnings and ``completed`` are saved together, and the report
   is built from the rows re-read from the database (so POST equals a later GET);
+* the findings and the report are calculated in worker threads, so other requests are
+  served meanwhile;
 * on any failure after tx A, a new transaction marks the scan ``failed``; on
   cancellation this runs under ``asyncio.shield`` so it still finishes.
 """
@@ -26,6 +28,7 @@ from app.core.errors import (
     NotFoundError,
     PayloadTooLargeError,
     ScanFailedError,
+    TooManyFindingsError,
 )
 from app.core.text import UNSTORABLE, is_storable
 from app.core.types import ScanStatus, Severity
@@ -119,7 +122,9 @@ class ScanService:
     async def _complete(self, scan_id: uuid.UUID, manifest: ParsedManifest) -> ScanReport:
         pinned = [d for d in manifest.dependencies if d.pin_status is PinStatus.PINNED]
         osv = await self._osv.find_vulns(pinned)
-        by_key = _findings_by_dependency(pinned, osv)
+        by_key = await asyncio.to_thread(
+            _findings_by_dependency, pinned, osv, self._settings.max_findings_per_scan
+        )
 
         ordered = [f for dep in pinned for f in by_key[_key(dep)]]
         warnings = self._warnings(manifest, ordered, osv.withdrawn)
@@ -147,7 +152,12 @@ class ScanService:
             scan.none_count = counts.by_severity[Severity.NONE]
             scan.unknown_count = counts.by_severity[Severity.UNKNOWN]
             saved = await repo.complete(scan)
-            return build_report(saved, self._settings.osv_vuln_url_template)
+            # Still in the transaction, so a failed or cancelled report also undoes `completed`.
+            return await self._report(saved)
+
+    async def _report(self, scan: Scan) -> ScanReport:
+        """The caller must not use the session meanwhile: ORM objects aren't thread-safe."""
+        return await asyncio.to_thread(build_report, scan, self._settings.osv_vuln_url_template)
 
     def _warnings(
         self,
@@ -176,9 +186,9 @@ class ScanService:
     async def get_scan(self, scan_id: uuid.UUID) -> ScanReport:
         async with self._sessions() as session:
             scan = await ScanRepository(session).get_with_findings(scan_id)
-            if scan is None:
-                raise NotFoundError(f"scan {scan_id} not found")
-            return build_report(scan, self._settings.osv_vuln_url_template)
+        if scan is None:
+            raise NotFoundError(f"scan {scan_id} not found")
+        return await self._report(scan)
 
 
 # ---------------------------------------------------------------------- helpers
@@ -238,9 +248,10 @@ def _pending_scan(
 
 
 def _findings_by_dependency(
-    pinned: Sequence[ParsedDependency], osv: OsvResult
+    pinned: Sequence[ParsedDependency], osv: OsvResult, limit: int
 ) -> dict[DependencyKey, list[FindingData]]:
     result: dict[DependencyKey, list[FindingData]] = {}
+    total = 0
     for dep, vuln_ids in zip(pinned, osv.vuln_ids, strict=True):
         if dep.version is None:  # only pinned dependencies are sent to OSV
             raise RuntimeError(f"unpinned dependency {dep.name!r} in OSV results")
@@ -253,9 +264,14 @@ def _findings_by_dependency(
             else candidate_unavailable(vid)
             for vid in vuln_ids
         ]
-        result[_key(dep)] = dedupe_by_alias(
-            candidates, dep.ecosystem, dep.normalized_name, dep.version
-        )
+        findings = dedupe_by_alias(candidates, dep.ecosystem, dep.normalized_name, dep.version)
+        total += len(findings)
+        if total > limit:
+            raise TooManyFindingsError(
+                f"the scan has more than {limit} findings, so it was stopped and none are "
+                "reported; split the manifest into smaller ones"
+            )
+        result[_key(dep)] = findings
     return result
 
 

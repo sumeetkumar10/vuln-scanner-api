@@ -44,6 +44,13 @@ class PayloadTooLargeError(AppError):
     title = "Payload too large"
 
 
+class TooManyFindingsError(AppError):
+    """The scan would have too many findings. It fails, because findings are never left out."""
+
+    status_code = status.HTTP_413_CONTENT_TOO_LARGE
+    title = "Too many findings"
+
+
 class UnsupportedFormatError(AppError):
     status_code = status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
     title = "Unsupported manifest format"

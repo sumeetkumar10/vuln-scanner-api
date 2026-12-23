@@ -7,6 +7,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app import __version__
 from app.core.limits import ParseLimits
 
+# An issue usually has at most two ids (GHSA and PYSEC). The third leaves room for more copies and
+# for withdrawn advisories, which OSV lists but which never become findings.
+ADVISORY_IDS_PER_FINDING = 3
+
 
 def _default_user_agent() -> str:
     return f"vuln-scanner-api/{__version__} (OSV dependency scanner; httpx/{httpx.__version__})"
@@ -49,6 +53,17 @@ class Settings(BaseSettings):
     max_manifest_entries: PositiveInt = ParseLimits.max_entries
     max_requirement_line_length: PositiveInt = ParseLimits.max_line_length
     max_warnings_per_scan: PositiveInt = ParseLimits.max_warnings
+    # Findings after alias deduplication. A scan over it fails; findings are never left out.
+    max_findings_per_scan: PositiveInt = 10_000
+
+    @property
+    def max_advisory_matches_per_scan(self) -> int:
+        """How many (package, advisory id) pairs OSV may list before the scan is stopped.
+
+        Checked before any details are fetched, so before ids of the same issue can be merged. It is
+        derived, so that it can't be set below the findings limit.
+        """
+        return self.max_findings_per_scan * ADVISORY_IDS_PER_FINDING
 
     @property
     def parse_limits(self) -> ParseLimits:

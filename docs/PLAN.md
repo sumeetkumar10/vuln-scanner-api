@@ -102,7 +102,8 @@ POST /api/v1/scans (multipart: file, optional format=)
                  with page_token until none remain; stops at more than 3 *
                  MAX_FINDINGS_PER_SCAN matches → 413, scan failed
               b. cache read (own short tx): hit if cached.modified >= modified,
-                 else OsvClient.get_vulns (bounded concurrency) → upsert (own short tx)
+                 else OsvClient.get_vulns (bounded concurrency) → upsert (own short tx;
+                 if the database refuses, a warning is logged and the scan goes on)
               c. IDs whose details return 404 → unavailable (kept, never dropped)
               d. withdrawn advisories removed (cached, never reported; listed in a warning)
          5. services/findings.py, per package, in a worker thread; more than
@@ -123,7 +124,8 @@ Any failure after tx A marks the scan `failed` in a new transaction
 - OSV failure (retries exhausted, deadline passed, bad response) → `UpstreamUnavailableError`
   → 502; the error column holds its (sanitized) detail.
 - Too many findings or matches → `TooManyFindingsError` → 413; the error column holds its detail.
-- Any other exception → 500 `ScanFailedError`; error "internal error" (traceback only logged).
+- Any other exception → 500 `ScanFailedError`; error "internal error" (the traceback is only
+  logged, with error types but no messages).
 - Cancellation (`asyncio.CancelledError`, e.g. client disconnect) → error "cancelled", written
   under `asyncio.shield` so a second cancellation can't interrupt it; then re-raised.
 
@@ -177,7 +179,7 @@ vuln-scanner-api/
 │   ├── repositories/              # scan_repository, vuln_cache_repository; never commit (step 5)
 │   └── db/
 │       ├── base.py                # DeclarativeBase, naming convention, pg_enum()
-│       ├── session.py             # async engine + sessionmaker
+│       ├── session.py             # async engine (no values in errors) + sessionmaker
 │       └── models/                # Scan, ScanDependency, Finding, OsvVulnerability (step 5)
 ├── alembic/                       # async env.py; versions/0001_initial.py (step 5),
 │                                  # 0002_scan_none_count.py (step 6)
@@ -534,7 +536,8 @@ short cache transactions.
   excluded.modified >= osv_vulnerabilities.modified`, so a record is never replaced by an older
   one. Duplicate ids in one batch keep the newest. A record without an id, or with a missing,
   invalid or timezone-less `modified` (or an invalid `withdrawn`), is not cached and is logged;
-  the scan still uses it. Statements are chunked at 1000 rows/ids.
+  the scan still uses it. Statements are chunked at 1000 rows/ids. Rows are sorted by id before
+  chunking, so concurrent transactions lock them in the same order and can't deadlock.
 
 ## API shape (report, step 6)
 
@@ -654,6 +657,10 @@ raw input value.
   - findings and match limits (F9): exactly at each and one over, paging that passes the limit partway,
     many local versions of one package, no details fetched after an early stop, the failed scan
     readable through GET; `/healthz` answers while findings and reports are calculated
+  - concurrent cache writes in opposite order don't deadlock (F10). A third transaction holds the middle
+    row until PostgreSQL reports both writers as waiting, so the test doesn't depend on timing
+  - a refused cache write doesn't fail the scan; a cancelled one does; failed queries log no values.
+    These tests use the app's own engine, real commits and a throwaway database
   - scan-wide warnings are kept when the warning limit is passed, in POST, GET and failed scans
   - Content-Length over the limit (+ 64 KiB allowance) → 413 before parsing; a file exactly
     at the limit is accepted; a file over it within the allowance → 413 from the file check
@@ -1072,3 +1079,18 @@ exceptions; UTF-16 files with a BOM are decoded.
 - Accepted limit: a scan below the match limit can still need up to 30,000 different advisory records,
   which are all in memory at once. Only the match limit bounds this: the OSV deadline limits how many
   can be fetched, but records that are already cached load without it.
+
+**2026-12-23: milestone 3, cache writes (F10)**
+- Only `SQLAlchemyError` from the write transaction is caught. A failed cache read still fails the scan,
+  and so do cancellation and bugs during the write. A database that is down still fails the scan, because
+  its findings can't be saved.
+- One record that PostgreSQL refuses (such as a NUL in an advisory) means none of that scan's fetched
+  records are cached. They are fetched again by the next scan. Skipping only the bad record is part of
+  F15.
+- `hide_parameters=True` wasn't enough to keep values out of logs: PostgreSQL quotes the whole row in
+  "Failing row contains ...", and asyncpg quotes an argument it refuses. A `handle_error` listener on the
+  engine replaces these messages with the error type, SQLSTATE and constraint name. This also covers the
+  traceback that uvicorn logs itself.
+- The log of a failed scan has the traceback and error types but no messages, for every kind of error. A
+  bug is a little harder to diagnose, but a message can quote uploaded text.
+- PostgreSQL's own server log can still quote rows; that is a setting of the database, not of the app.

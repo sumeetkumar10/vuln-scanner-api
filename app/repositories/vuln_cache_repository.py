@@ -45,6 +45,9 @@ class VulnCacheRepository:
         A record without an ``id``, or with a missing/invalid ``modified`` or an invalid
         ``withdrawn`` timestamp, is not cached (logged). The caller still uses it for the
         scan, so nothing is dropped from a report.
+
+        Rows are written in the order of their ids, across all statements. Every transaction then
+        locks them in the same order, so concurrent scans wait for each other but can't deadlock.
         """
         # One row per id: ON CONFLICT can't touch the same row twice in one statement.
         rows: dict[str, _Row] = {}
@@ -56,7 +59,7 @@ class VulnCacheRepository:
             if current is None or row.modified >= current.modified:
                 rows[row.id] = row
         table = OsvVulnerability.__table__
-        for chunk in _chunks(list(rows.values()), _CHUNK):
+        for chunk in _chunks(sorted(rows.values(), key=lambda row: row.id), _CHUNK):
             stmt = insert(OsvVulnerability).values([asdict(row) for row in chunk])
             stmt = stmt.on_conflict_do_update(
                 index_elements=[table.c.id],

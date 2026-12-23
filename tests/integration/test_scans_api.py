@@ -203,6 +203,31 @@ async def test_file_and_registry_copies_of_a_package_are_both_reported(
     assert (await api.get(f"{SCANS}/{body['id']}")).json() == body
 
 
+async def test_tarball_url_package_keeps_its_findings_and_warns(
+    api: httpx.AsyncClient, osv_mock: OsvMock
+) -> None:
+    url = "https://us3r:s3cret@evil.example/x.tgz?token=s3cret"
+    lock = {
+        "lockfileVersion": 3,
+        "packages": {"node_modules/lodash": {"version": "4.17.20", "resolved": url}},
+    }
+
+    resp = await _post(api, json.dumps(lock).encode(), "package-lock.json")
+
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert osv_mock.queries == [("npm", "lodash", "4.17.20")]
+    lodash = _package(body, "lodash")
+    assert (lodash["pin_status"], lodash["version"]) == ("pinned", "4.17.20")
+    assert len(lodash["findings"]) == 4
+    assert body["warnings"] == [
+        "the resolved URL isn't a standard https npm registry URL for 1 package, checked as the "
+        "public npm package of the same name and version; hosts: evil.example"
+    ]
+    assert "s3cret" not in resp.text
+    assert (await api.get(f"{SCANS}/{body['id']}")).json() == body
+
+
 # ------------------------------------------------------------------ cache
 
 

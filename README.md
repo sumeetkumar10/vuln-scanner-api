@@ -205,9 +205,13 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
 **Unverifiable dependencies are never guessed.**
 - A dependency without an exact pin is reported as `unverifiable` with a reason, and is
   never sent to OSV. This covers ranges (`celery>=5.3`, `^4.17.0`), wildcards, bare names,
-  and git, URL or file sources.
+  and git, URL or file sources. The exception is tarball URLs in `package-lock.json` (below).
 - In `package-lock.json`, a local folder that isn't one of the project's workspaces is reported as
   unverifiable, and so is a dependency that is declared but not installed.
+- A `package-lock.json` entry with an exact version is still checked when its `resolved` URL isn't
+  the npm registry tarball for that name and version, because dropping it could hide findings. The
+  report then has a warning: either the URL is for a different package or version, or it points to
+  another source. Warnings show hosts, names and versions, never full URLs.
 - Guessing "probably the latest version" would make the scanner report whatever happens to
   be true today, not what is actually installed.
 
@@ -346,6 +350,9 @@ disagree with it, and the release workflow refuses a tag that isn't `v` + that v
   a warning.
 - **PyPI local versions are checked as their public version.** `torch==2.6.0+cu118` is looked
   up as `2.6.0`, so a vendor build that already contains a fix may still show the finding.
+- **Packages from other npm sources are checked as the public package.** A private registry, mirror
+  or tarball URL in `package-lock.json` can serve different code under the same name and version.
+  The scanner doesn't download it; it only warns.
 - **No authentication or rate limiting.** Don't expose the API publicly as is.
 - **OSV data** is licensed per source database. See the
   [OSV data sources](https://google.github.io/osv.dev/data/).

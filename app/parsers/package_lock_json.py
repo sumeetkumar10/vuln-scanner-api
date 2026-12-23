@@ -8,13 +8,15 @@ lockfileVersion 1 is not supported.
 
 Every entry gives a dependency, a warning or an error, except the root project and its
 workspaces. A dependency that the root or a workspace declares, but that isn't
-installed, is reported as unverifiable.
+installed, is reported as unverifiable. A pinned entry whose ``resolved`` URL isn't the expected
+npm registry tarball stays pinned, with a warning (see ``npm_resolved``).
 """
 
 from app.core.errors import ManifestParseError
 from app.core.types import JsonObject
 from app.parsers.base import Ecosystem, ParsedDependency, ParsedManifest
 from app.parsers.npm import exact_version, load_json_object, try_json_object
+from app.parsers.npm_resolved import ResolvedChecks
 from app.parsers.npm_workspaces import WorkspaceMatcher
 
 SUPPORTED_VERSIONS = (2, 3)
@@ -95,6 +97,7 @@ class PackageLockJsonParser:
         link_targets = {_text(e.get("resolved")) for e in packages.values() if _is_link(e)}
         dependencies: list[ParsedDependency] = []
         warnings: list[str] = []
+        resolved_checks = ResolvedChecks()
         projects = [""] if "" in packages else []  # the root and its workspace folders
         for path, entry in packages.items():
             if path == "":
@@ -105,6 +108,8 @@ class PackageLockJsonParser:
             elif _NODE_MODULES in path:
                 if (dep := self._installed(path, entry)) is not None:
                     dependencies.append(dep)
+                    if dep.version is not None:
+                        resolved_checks.add(dep.name, dep.version, entry.get("resolved"))
                 else:
                     warnings.append(f"{path}: skipped entry without a package name")
             elif matcher.matches(path):
@@ -117,6 +122,7 @@ class PackageLockJsonParser:
             warnings.append(_WORKSPACES_INCOMPLETE)
         for folder in projects:
             dependencies.extend(self._not_installed(folder, packages, warnings))
+        warnings.extend(resolved_checks.warnings())
         return ParsedManifest(self.format_name, self.ecosystem, dependencies, warnings)
 
     def _link(
@@ -173,10 +179,10 @@ class PackageLockJsonParser:
             return None
         is_dev = entry.get("dev") is True  # devOptional may install in production
         raw_version = _text(entry.get("version"))
-        resolved = _text(entry.get("resolved"))
+        resolved = (_text(entry.get("resolved")) or "").lower()  # schemes ignore case
         version = exact_version(raw_version) if raw_version else None
 
-        if resolved and resolved.startswith(_NON_REGISTRY_RESOLVED):
+        if resolved.startswith(_NON_REGISTRY_RESOLVED):
             reason = f"non-registry source ({resolved.split(':', 1)[0]})"
         elif raw_version is None:
             reason = "no version in the lockfile"

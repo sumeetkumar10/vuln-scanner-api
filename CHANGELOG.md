@@ -34,6 +34,11 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   longer reported as if they were. They are still checked against OSV, but the scan has a warning
   when the URL is for a different package or version, and another when it points to a private
   registry, a tarball or any other source.
+- Hostile manifests no longer cause a plain-text 500. Deeply nested JSON, huge numbers, NUL
+  characters, lone surrogates, package names over 300 characters, and versions or upload file names
+  over 255 characters are rejected with 422, and no scan is saved.
+- Any other unexpected error is now a generic `application/problem+json` 500, with the traceback in
+  the log only. Error messages no longer echo long input in full.
 - Git and file sources in `package-lock.json` are recognised whatever the case of the URL scheme.
 
 ### Security

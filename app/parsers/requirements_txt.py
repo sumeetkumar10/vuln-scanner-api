@@ -16,6 +16,7 @@ from packaging.specifiers import Specifier
 from packaging.utils import canonicalize_name
 
 from app.core.errors import ManifestParseError
+from app.core.text import shorten
 from app.parsers.base import Ecosystem, ParsedDependency, ParsedManifest
 from app.parsers.pip_options import OptionKind, parse_options
 
@@ -132,12 +133,16 @@ class RequirementsTxtParser:
             req = Requirement(text)
         except InvalidRequirement as exc:
             if not _URL_OR_PATH_RE.search(text.split("#", 1)[0]):
-                raise ManifestParseError(f"{source}: invalid requirement '{text}': {exc}") from exc
+                raise ManifestParseError(
+                    f"{source}: invalid requirement '{shorten(text)}': {shorten(str(exc))}"
+                ) from exc
             egg = _EGG_RE.search(text)
             if egg is None:
                 warnings.append(f"{source}: skipped URL or path requirement without #egg= name")
                 return None
             return self._unverifiable(egg["name"], text, "URL or local path requirement", source)
+        except (RecursionError, ValueError) as exc:  # not raised by the packaging we ship
+            raise ManifestParseError(f"{source}: invalid requirement '{shorten(text)}'") from exc
 
         if req.url:
             return self._unverifiable(req.name, text, "direct URL reference", source)

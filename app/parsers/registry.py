@@ -8,7 +8,14 @@ from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 
 from app.core.errors import UnsupportedFormatError
-from app.parsers.base import ManifestParser, ParsedManifest, decode_manifest, dedupe
+from app.core.text import shorten
+from app.parsers.base import (
+    ManifestParser,
+    ParsedManifest,
+    check_storable,
+    decode_manifest,
+    dedupe,
+)
 from app.parsers.package_json import PackageJsonParser
 from app.parsers.package_lock_json import PackageLockJsonParser
 from app.parsers.requirements_txt import RequirementsTxtParser
@@ -32,7 +39,7 @@ class ParserRegistry:
             return self._parsers[format_name]
         except KeyError:
             raise UnsupportedFormatError(
-                f"Unknown format {format_name!r}; supported: {', '.join(self.formats)}"
+                f"Unknown format {shorten(format_name)!r}; supported: {', '.join(self.formats)}"
             ) from None
 
     def detect(self, filename: str | None, text: str) -> ManifestParser:
@@ -45,14 +52,15 @@ class ParserRegistry:
             if parser.sniff(text):
                 return parser
         raise UnsupportedFormatError(
-            f"Could not detect the manifest format of {filename or 'the upload'!r}; "
+            f"Could not detect the manifest format of "
+            f"{shorten(filename or 'the upload')!r}; "
             f"supported: {', '.join(self.formats)} (or pass 'format' explicitly)"
         )
 
     def parse(
         self, content: bytes, *, filename: str | None = None, format_name: str | None = None
     ) -> ParsedManifest:
-        """Decode, detect (unless ``format_name`` is given), parse and dedupe.
+        """Decode, detect (unless ``format_name`` is given), parse, dedupe and check.
 
         A manifest without any dependency gets a warning, so it can't pass for a clean scan.
         """
@@ -64,12 +72,14 @@ class ParserRegistry:
             warnings.append(
                 f"no dependencies found in this {manifest.format_name}, so nothing was checked"
             )
-        return ParsedManifest(
+        result = ParsedManifest(
             format_name=manifest.format_name,
             ecosystem=manifest.ecosystem,
             dependencies=dedupe(manifest.dependencies),
             warnings=warnings,
         )
+        check_storable(result)
+        return result
 
 
 def build_default_registry() -> ParserRegistry:

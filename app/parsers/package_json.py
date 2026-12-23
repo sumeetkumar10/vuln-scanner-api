@@ -7,8 +7,9 @@ rejected.
 """
 
 from app.core.errors import ManifestParseError
+from app.core.text import shorten
 from app.parsers.base import Ecosystem, ParsedDependency, ParsedManifest
-from app.parsers.npm import exact_version, load_json_object, try_json_object, unpinned_reason
+from app.parsers.npm import load_json_object, pinned_version, try_json_object, unpinned_reason
 
 # (section, is_dev); runtime sections first so a name in several sections dedupes as runtime.
 SECTIONS: tuple[tuple[str, bool], ...] = (
@@ -52,8 +53,10 @@ class PackageJsonParser:
     def _dependency(self, name: str, spec: object, section: str, is_dev: bool) -> ParsedDependency:
         source = f"{section}.{name}"
         if not isinstance(spec, str):
-            raise ManifestParseError(f"package.json {source}: version spec must be a string")
-        version = exact_version(spec)
+            raise ManifestParseError(
+                f"package.json {shorten(source)}: version spec must be a string"
+            )
+        version = pinned_version(spec, source)
         if version is not None:
             return ParsedDependency.pinned(
                 name=name,

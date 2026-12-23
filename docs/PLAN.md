@@ -136,6 +136,7 @@ vuln-scanner-api/
 │   │   ├── config.py              # pydantic-settings: all URLs, timeouts, limits
 │   │   ├── errors.py              # domain exceptions → problem+json (the only HTTP mapping)
 │   │   ├── logging.py
+│   │   ├── text.py                # storable text, shortening echoed input (milestone 3)
 │   │   └── types.py               # JsonObject (documented Any for open-schema JSON); Severity, SeveritySource
 │   ├── api/
 │   │   ├── deps.py                # settings, sessionmaker, lifespan http client, ScanService
@@ -239,6 +240,15 @@ class ManifestParser(Protocol):
   - adds one warning, after the parser's own, if there are no dependencies at all: nothing was
     checked. It is added here so that every format gets it. Unverifiable dependencies count as
     dependencies.
+  - rejects with 422 what can't be stored (`check_storable`), for every format:
+    - a NUL or lone surrogate in a name, version, raw spec, reason or warning
+    - a name over 300 or a version over 255 characters. Both are in the unique index, where
+      PostgreSQL allows 2704 bytes per row. The worst case is 4 * (300 + 255) + 32 = 2252 bytes.
+      npm allows 214 and 256; 255 is the longest version the `semver` package accepts. They are
+      constants, because a higher value would break the insert.
+    - Nothing is cut or cleaned to fit. Raw specs and reasons aren't in an index and have no limit.
+- **JSON:** nesting too deep for Python, or a number with too many digits, is a 422, also while
+  detecting the format.
 - **Deduplication:** the key is `(normalized_name, version)`, with empty versions equal. The
   first occurrence is kept, except that a package that is a runtime dependency anywhere keeps
   `is_dev=False`.
@@ -527,9 +537,9 @@ ScanReport { id, status, error, filename, format, ecosystem, created_at, complet
 |---|---|
 | 413 | request body over `MAX_UPLOAD_BYTES` + `MULTIPART_OVERHEAD_BYTES` (64 KiB): by `Content-Length` before the body is read, or for chunked uploads as soon as the bytes received pass it; an uploaded file over `MAX_UPLOAD_BYTES`; or more than `MAX_DEPENDENCIES_PER_SCAN` (5000) dependencies after dedupe |
 | 415 | unknown format, or a `format` the registry doesn't know |
-| 422 | malformed content, an undecodable file, package-lock v1, a package-lock.json sent as package.json, or an invalid request (no file, scan id not a UUID) |
+| 422 | malformed content, an undecodable file, package-lock v1, a package-lock.json sent as package.json, text that can't be stored or is too long, a bad upload file name, or an invalid request (no file, scan id not a UUID) |
 | 404 | unknown scan id (or unknown route) |
-| 500 | unexpected error after the scan was saved; the scan is `failed`; body carries `scan_id` |
+| 500 | unexpected error; if the scan was already saved it is `failed` and the body carries `scan_id`; the details are only logged |
 | 502 | OSV unavailable, or the overall deadline passed; the scan is `failed`; body carries `scan_id` |
 
 **Body limit (step 7):** the middleware wraps `receive` and counts the body bytes of every
@@ -541,8 +551,9 @@ connection. The route never runs and no scan is saved. Starlette's own
 `RequestBodyLimitMiddleware` / FastAPI's `max_body_size` were considered: their
 `Content-Length` rejection is `text/plain`, which breaks the problem+json rule.
 
-All errors are `application/problem+json`, including framework errors (validation, unknown
-route, wrong method); validation details give the field and pydantic's message, not the
+All errors are `application/problem+json`, including unexpected ones and framework errors
+(validation, unknown route, wrong method). `problem()` escapes lone surrogates and cuts details at
+1000 characters; messages cut the input they echo at 200, so they stay complete; validation details give the field and pydantic's message, not the
 raw input value.
 
 ## Test fixtures
@@ -591,6 +602,8 @@ raw input value.
   - ranged dependencies are unverifiable and never sent to OSV
   - lockfile v2/v3 accepted, v1 → 422; a lockfile sent as package.json → 422
   - a manifest with no dependencies completes, with a warning in POST and GET
+  - hostile manifests (F7) → 422, nothing saved, `/healthz` still works; names and versions at the
+    limits are saved, tested with random characters because PostgreSQL compresses repeated ones
   - a lockfile entry with a tarball URL keeps its findings, with a warning that shows only the host
   - more than 5000 dependencies → 413; the limit counts after dedupe and is inclusive
   - Content-Length over the limit (+ 64 KiB allowance) → 413 before parsing; a file exactly
@@ -975,3 +988,8 @@ exceptions; UTF-16 files with a BOM are decoded.
     `https://evil.example\@registry.npmjs.org/` downloads from `evil.example`.
   - A bundled package that has a `resolved` URL is checked too. Otherwise `inBundle: true` could be
     used to hide a wrong URL.
+- A bad upload file name (NUL, lone surrogate, over 255 characters without its folders) is a 422, not
+  replaced by a safe name. The report shows the name that was sent, and the name also decides the
+  format. File systems don't allow such names, so no real upload is affected.
+- The catch-all 500 handler logs the traceback itself. Starlette then re-raises the error, so uvicorn
+  logs it a second time; accepted, because the log must not depend on the server.

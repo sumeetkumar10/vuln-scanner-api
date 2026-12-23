@@ -2,9 +2,11 @@
 
 This module is the only place that turns errors into HTTP responses: domain
 exceptions (``AppError``), request validation errors and Starlette HTTP errors
-(unknown route, wrong method) all become ``application/problem+json``.
+(unknown route, wrong method) all become ``application/problem+json``. Anything else
+becomes a generic 500, and the details only go to the log.
 """
 
+import logging
 from http import HTTPStatus
 
 from fastapi import FastAPI, Request, status
@@ -12,7 +14,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.core.text import shorten
+
+logger = logging.getLogger(__name__)
+
 PROBLEM_JSON = "application/problem+json"
+# A backstop: messages shorten the input they echo, so that they stay complete.
+_MAX_DETAIL = 1_000
 
 
 class AppError(Exception):
@@ -46,6 +54,11 @@ class ManifestParseError(AppError):
     title = "Invalid manifest"
 
 
+class InvalidUploadError(AppError):
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+    title = "Invalid upload"
+
+
 class UpstreamUnavailableError(AppError):
     status_code = status.HTTP_502_BAD_GATEWAY
     title = "Vulnerability database unavailable"
@@ -62,13 +75,18 @@ def problem(status_code: int, title: str, detail: str, **extra: str) -> JSONResp
         status_code=status_code,
         content={
             "type": "about:blank",
-            "title": title,
+            "title": _safe(title),
             "status": status_code,
-            "detail": detail,
-            **extra,
+            "detail": _safe(detail),
+            **{key: _safe(value) for key, value in extra.items()},
         },
         media_type=PROBLEM_JSON,
     )
+
+
+def _safe(text: str) -> str:
+    """Cut long text, and escape lone surrogates, which can't be encoded in a response."""
+    return shorten(text, _MAX_DETAIL).encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def problem_response(exc: AppError) -> JSONResponse:
@@ -107,6 +125,14 @@ async def _http_error_handler(_: Request, exc: Exception) -> JSONResponse:
     return response
 
 
+async def _unexpected_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Starlette re-raises the error after sending this, so the server may log it too."""
+    logger.error("unhandled error: %s %s", request.method, request.url.path, exc_info=exc)
+    return problem(
+        status.HTTP_500_INTERNAL_SERVER_ERROR, "Internal error", "unexpected internal error"
+    )
+
+
 def _reason(status_code: int) -> str:
     try:
         return HTTPStatus(status_code).phrase
@@ -118,3 +144,4 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(AppError, _app_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
     app.add_exception_handler(StarletteHTTPException, _http_error_handler)
+    app.add_exception_handler(Exception, _unexpected_error_handler)

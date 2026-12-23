@@ -90,6 +90,8 @@ POST /api/v1/scans (multipart: file, optional format=)
          1. parsers.default_registry.parse(content, filename, format_name)
               decode (UTF-8 / UTF-16 with BOM) → detect → parse → dedupe
               → ParsedManifest (pinned | unverifiable deps, warnings)       415 / 422
+              in a worker thread; stops at MAX_MANIFEST_ENTRIES (413) and at a line over
+              MAX_REQUIREMENT_LINE_LENGTH (422)
          2. more than MAX_DEPENDENCIES_PER_SCAN after dedupe (all deps) → 413
             (steps 1–2 save nothing and call no OSV)
          3. tx A: insert scan `pending` + dependencies; commit
@@ -135,8 +137,10 @@ vuln-scanner-api/
 │   ├── core/
 │   │   ├── config.py              # pydantic-settings: all URLs, timeouts, limits
 │   │   ├── errors.py              # domain exceptions → problem+json (the only HTTP mapping)
+│   │   ├── limits.py              # ParseLimits: defaults of the parsing limits (milestone 3)
 │   │   ├── logging.py
 │   │   ├── text.py                # storable text, shortening echoed input (milestone 3)
+│   │   ├── warnings.py            # WarningList: the capped scan warnings (milestone 3)
 │   │   └── types.py               # JsonObject (documented Any for open-schema JSON); Severity, SeveritySource
 │   ├── api/
 │   │   ├── deps.py                # settings, sessionmaker, lifespan http client, ScanService
@@ -222,7 +226,7 @@ ParsedDependency(name, normalized_name, ecosystem, version | None, raw_spec,
                  pin_status, unverifiable_reason | None, is_dev, source)
     version is set if and only if pinned; unverifiable_reason if and only if not.
     dedupe_key = (normalized_name, version), the same as the DB unique key.
-ParsedManifest(format_name, ecosystem, dependencies, warnings)
+ParsedManifest(format_name, ecosystem, dependencies, warnings, omitted_warnings)
 
 class ManifestParser(Protocol):
     format_name: str
@@ -247,6 +251,25 @@ class ManifestParser(Protocol):
       npm allows 214 and 256; 255 is the longest version the `semver` package accepts. They are
       constants, because a higher value would break the insert.
     - Nothing is cut or cleaned to fit. Raw specs and reasons aren't in an index and have no limit.
+- **Limits (`ParseLimits`, from the settings).** Parsers get them in their constructor.
+  - **Entries:** `MAX_MANIFEST_ENTRIES` (30,000), counted before deduplication with `EntryCounter`,
+    which raises 413 before the work is done.
+    - requirements.txt: each requirement, each option, and each word that isn't an option's value.
+      Also every `,`, `(`, `and` and `or` in a requirement: extras, specifiers and markers take linear
+      but slow time, so a line limit alone doesn't bound them.
+    - package.json: the four dependency sections.
+    - package-lock.json: `packages`, plus what the root and the workspaces declare in the three
+      sections that are checked. The metadata of installed packages isn't counted, because it isn't
+      read.
+    - Why 30,000: the largest of 12 real lockfiles has 5,267. A 2 MiB requirements.txt with 5,000
+      packages has room for about 24,000 sha256 hashes, 29,000 entries together. The slowest accepted
+      input takes about 1 s.
+  - **Line length:** `MAX_REQUIREMENT_LINE_LENGTH` (32,768 characters) after joining continuations and
+    removing the comment. Longer → 422. Room for about 380 sha256 hashes.
+  - **Warnings:** `MAX_WARNINGS_PER_SCAN` (100). `WarningList.add()` takes a template and its parts, so
+    a warning over the limit is counted but never built. `add_scan_wide()` ignores the limit:
+    nothing checked, unidentified workspaces, the two `resolved` warnings, withdrawn advisories.
+    Uploaded text is cut at 200 characters per part; every warning at 2,000, as a backstop.
 - **JSON:** nesting too deep for Python, or a number with too many digits, is a 422, also while
   detecting the format.
 - **Deduplication:** the key is `(normalized_name, version)`, with empty versions equal. The
@@ -400,7 +423,9 @@ class ManifestParser(Protocol):
 - **Scan warnings** (persisted in `scans.warnings`, in this order, exact duplicates removed):
   parser warnings, then each kept finding's warnings (the merged version-comparison warning
   under the kept ID plus every group member's own `FixInfo.warning`, e.g. one copy's
-  "no affected[] entry"), then the withdrawn-advisories warning.
+  "no affected[] entry"), then the withdrawn-advisories warning (up to 50 IDs, then "and N more").
+  Parser and finding warnings share the limit of `MAX_WARNINGS_PER_SCAN`. If any were left out, the
+  last line is `N more warnings not shown`.
 - **Reproducibility:** severity and fixes are copied onto each finding, so a past report stays
   the same after the advisory changes.
 
@@ -535,9 +560,9 @@ ScanReport { id, status, error, filename, format, ecosystem, created_at, complet
 
 | Status | When |
 |---|---|
-| 413 | request body over `MAX_UPLOAD_BYTES` + `MULTIPART_OVERHEAD_BYTES` (64 KiB): by `Content-Length` before the body is read, or for chunked uploads as soon as the bytes received pass it; an uploaded file over `MAX_UPLOAD_BYTES`; or more than `MAX_DEPENDENCIES_PER_SCAN` (5000) dependencies after dedupe |
+| 413 | request body over `MAX_UPLOAD_BYTES` + `MULTIPART_OVERHEAD_BYTES` (64 KiB): by `Content-Length` before the body is read, or for chunked uploads as soon as the bytes received pass it; an uploaded file over `MAX_UPLOAD_BYTES`; more than `MAX_MANIFEST_ENTRIES` (30,000) entries before dedupe; or more than `MAX_DEPENDENCIES_PER_SCAN` (5000) dependencies after dedupe |
 | 415 | unknown format, or a `format` the registry doesn't know |
-| 422 | malformed content, an undecodable file, package-lock v1, a package-lock.json sent as package.json, text that can't be stored or is too long, a bad upload file name, or an invalid request (no file, scan id not a UUID) |
+| 422 | malformed content, a requirements.txt line over `MAX_REQUIREMENT_LINE_LENGTH` (32,768 characters), an undecodable file, package-lock v1, a package-lock.json sent as package.json, text that can't be stored or is too long, a bad upload file name, or an invalid request (no file, scan id not a UUID) |
 | 404 | unknown scan id (or unknown route) |
 | 500 | unexpected error; if the scan was already saved it is `failed` and the body carries `scan_id`; the details are only logged |
 | 502 | OSV unavailable, or the overall deadline passed; the scan is `failed`; body carries `scan_id` |
@@ -606,6 +631,9 @@ raw input value.
     limits are saved, tested with random characters because PostgreSQL compresses repeated ones
   - a lockfile entry with a tarball URL keeps its findings, with a warning that shows only the host
   - more than 5000 dependencies → 413; the limit counts after dedupe and is inclusive
+  - full-size (2 MiB) hostile uploads in every format are refused quickly (F8); each limit is tested
+    exactly at it and one over; `/healthz` answers while a manifest is parsed
+  - scan-wide warnings are kept when the warning limit is passed, in POST, GET and failed scans
   - Content-Length over the limit (+ 64 KiB allowance) → 413 before parsing; a file exactly
     at the limit is accepted; a file over it within the allowance → 413 from the file check
   - a chunked upload over the body limit → 413, reading stops at the first chunk past it,
@@ -993,3 +1021,14 @@ exceptions; UTF-16 files with a BOM are decoded.
   format. File systems don't allow such names, so no real upload is affected.
 - The catch-all 500 handler logs the traceback itself. Starlette then re-raises the error, so uvicorn
   logs it a second time; accepted, because the log must not depend on the server.
+
+**2026-12-23: milestone 3, parse limits (F8)**
+- The input limits are the main protection. The worker thread only keeps other requests running: a
+  cancelled request doesn't stop it, and a single C call such as `json.loads` still holds the
+  interpreter (about 0.2 s for the worst 2 MiB of JSON).
+- The line limit alone wasn't enough. Long extras, markers and nested parentheses take linear time, so
+  spreading them over many shorter lines was as slow (up to 6 s). Their parts count as entries.
+- Going over the entry or line limit rejects the manifest. Warnings are the only thing left out, and
+  the report says how many. The count can include repeats of a warning, because warnings over the limit
+  aren't built and so can't be compared.
+- Comments don't count towards the line limit, and blank and comment lines aren't entries.

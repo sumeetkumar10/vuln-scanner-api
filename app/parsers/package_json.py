@@ -7,8 +7,9 @@ rejected.
 """
 
 from app.core.errors import ManifestParseError
+from app.core.limits import ParseLimits
 from app.core.text import shorten
-from app.parsers.base import Ecosystem, ParsedDependency, ParsedManifest
+from app.parsers.base import Ecosystem, EntryCounter, ParsedDependency, ParsedManifest
 from app.parsers.npm import load_json_object, pinned_version, try_json_object, unpinned_reason
 
 # (section, is_dev); runtime sections first so a name in several sections dedupes as runtime.
@@ -25,6 +26,9 @@ class PackageJsonParser:
     ecosystem: Ecosystem = Ecosystem.NPM
     filename_patterns: tuple[str, ...] = ("package.json",)
 
+    def __init__(self, limits: ParseLimits = ParseLimits()) -> None:
+        self._limits = limits
+
     def sniff(self, text: str) -> bool:
         data = try_json_object(text)
         if data is None or "lockfileVersion" in data:
@@ -39,6 +43,7 @@ class PackageJsonParser:
                 "Submit it with format=package-lock.json, or name the file package-lock.json "
                 "and leave out format."
             )
+        counter = EntryCounter(self._limits.max_entries)
         dependencies: list[ParsedDependency] = []
         for section, is_dev in SECTIONS:
             entries = data.get(section)
@@ -46,6 +51,7 @@ class PackageJsonParser:
                 continue
             if not isinstance(entries, dict):
                 raise ManifestParseError(f"package.json '{section}' must be an object")
+            counter.add(len(entries))
             for name, spec in entries.items():
                 dependencies.append(self._dependency(name, spec, section, is_dev))
         return ParsedManifest(self.format_name, self.ecosystem, dependencies)

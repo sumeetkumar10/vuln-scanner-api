@@ -15,7 +15,9 @@ Pure functions, no I/O. For one package:
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
+from app.core.limits import ParseLimits
 from app.core.types import JsonObject, Severity
+from app.core.warnings import WarningList
 from app.parsers.base import Ecosystem
 from app.services import fixed_versions, severity
 from app.services.fixed_versions import FixInfo
@@ -24,6 +26,7 @@ from app.services.severity import SeverityResult
 DETAILS_UNAVAILABLE = "details unavailable"
 NO_SUMMARY = "(no summary)"
 _SUMMARY_MAX = 300
+_MAX_WITHDRAWN_SHOWN = 50
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,9 +191,27 @@ def summarize(
     return counts
 
 
-def collect_warnings(base: Iterable[str], findings: Iterable[FindingData]) -> list[str]:
-    """Parser warnings first, then finding warnings; exact duplicates removed, order kept."""
-    merged = list(base)
+def collect_warnings(
+    base: Iterable[str],
+    findings: Iterable[FindingData] = (),
+    withdrawn: Sequence[str] = (),
+    *,
+    omitted: int = 0,
+    limit: int = ParseLimits.max_warnings,
+) -> list[str]:
+    """The warnings to save: from the parser, the findings, then withdrawn advisories.
+
+    Exact duplicates are removed. ``omitted`` is how many the parser already left out. Finding
+    warnings over the limit are left out too, and the last line says how many in total.
+    """
+    warnings = WarningList(limit, base, omitted)
     for finding in findings:
-        merged.extend(finding.warnings)
-    return list(dict.fromkeys(merged))
+        for warning in finding.warnings:
+            warnings.add(warning)
+    if withdrawn:
+        shown = ", ".join(withdrawn[:_MAX_WITHDRAWN_SHOWN])
+        more = len(withdrawn) - _MAX_WITHDRAWN_SHOWN
+        warnings.add_scan_wide(
+            f"ignored withdrawn advisories: {shown}{f' and {more} more' if more > 0 else ''}"
+        )
+    return warnings.stored()

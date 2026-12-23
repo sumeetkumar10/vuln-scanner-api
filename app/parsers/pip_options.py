@@ -12,6 +12,9 @@ import re
 from collections.abc import Iterator
 from enum import Enum, auto
 
+from app.core.warnings import WarningList
+from app.parsers.base import EntryCounter
+
 INCLUDES = frozenset({"-r", "--requirement", "-c", "--constraint"})
 EDITABLES = frozenset({"-e", "--editable"})
 
@@ -61,27 +64,32 @@ _SAFE_NAME_RE = re.compile(r"--?[A-Za-z0-9_-]{0,40}")
 class OptionKind(Enum):
     INCLUDE = auto()  # the text is the included file
     EDITABLE = auto()  # the text is the editable target
-    WARNING = auto()  # the text is the message
 
 
-def parse_options(text: str) -> Iterator[tuple[OptionKind, str]]:
-    """Yield what the options in ``text`` mean for a scan; harmless options yield nothing."""
+def parse_options(
+    text: str, source: str, counter: EntryCounter, warnings: WarningList
+) -> Iterator[tuple[OptionKind, str]]:
+    """Yield the includes and editables in ``text``; harmless options yield nothing.
+
+    Every option is counted as an entry, and so is every word that isn't an option's value.
+    """
     waiting: str | None = None  # option whose value is the next word
     after_rejected = False  # the next word may be the value of an option we don't know
     options_ended = False  # after "--"
     extra_text = False
     for word in _words(text):
         if word is None:
-            yield OptionKind.WARNING, "ignored options with unbalanced quotes"
+            warnings.add("{}: ignored options with unbalanced quotes", source)
             return
         if waiting is not None:
             yield from _option(waiting, word)
             waiting = None
             continue
+        counter.add()
         if options_ended or word == "-" or not word.startswith("-"):
             if not after_rejected and not extra_text:
                 extra_text = True
-                yield OptionKind.WARNING, "ignored extra text after options"
+                warnings.add("{}: ignored extra text after options", source)
             after_rejected = False
             continue
         after_rejected = False
@@ -101,17 +109,17 @@ def parse_options(text: str) -> Iterator[tuple[OptionKind, str]]:
 
         if len(matches) != 1:
             problem = "ambiguous" if matches else "unknown"
-            yield OptionKind.WARNING, f"ignored {problem} option '{_safe_name(typed)}'"
+            warnings.add("{}: ignored {} option '{}'", source, problem, _safe_name(typed))
             after_rejected = value is None
         elif not _TAKES_VALUE[matches[0]]:
             if value is not None:
-                yield OptionKind.WARNING, f"ignored option '{matches[0]}', which takes no value"
+                warnings.add("{}: ignored option '{}', which takes no value", source, matches[0])
         elif value is None:
             waiting = matches[0]
         else:
             yield from _option(matches[0], value)
     if waiting is not None:
-        yield OptionKind.WARNING, f"ignored option '{waiting}' without a value"
+        warnings.add("{}: ignored option '{}' without a value", source, waiting)
 
 
 def _option(name: str, value: str) -> Iterator[tuple[OptionKind, str]]:

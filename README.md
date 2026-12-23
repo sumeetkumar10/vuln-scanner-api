@@ -155,12 +155,31 @@ All errors are `application/problem+json` ([RFC 7807](https://www.rfc-editor.org
 
 | Status | When |
 |---|---|
-| 413 | Request body over the upload limit (2 MiB + 64 KiB for the multipart wrapping), or more than 5000 dependencies |
+| 413 | Request body over the upload limit (2 MiB + 64 KiB for the multipart wrapping), more than 30,000 manifest entries (see [Limits on size](#limits-on-size)), or more than 5000 dependencies |
 | 415 | Unknown manifest format |
-| 422 | Malformed or undecodable manifest, `package-lock.json` v1, a `package-lock.json` sent as `package.json`, text or a file name that can't be stored or is too long (see [Limits on text](#limits-on-text)), or an invalid request |
+| 422 | Malformed or undecodable manifest, `package-lock.json` v1, a `package-lock.json` sent as `package.json`, a `requirements.txt` line over 32,768 characters, text or a file name that can't be stored or is too long (see [Limits on text](#limits-on-text)), or an invalid request |
 | 404 | Unknown scan id |
 | 502 | OSV unreachable or too slow. The scan is saved as `failed`, and the body carries `scan_id`. |
 | 500 | Unexpected error. If the scan was already saved, it is `failed` and the body carries `scan_id`. The details are only in the server log. |
+
+#### Limits on size
+
+A small upload can hold hundreds of thousands of entries, so parsing stops at these limits:
+
+- **30,000 entries**, counted before duplicates are removed (413).
+  - `requirements.txt`: each requirement and each option, such as one `--hash`. Every `,`, `(`,
+    `and` and `or` in a requirement counts as one more, because long extras, version lists and
+    markers are slow to parse.
+  - `package.json`: each dependency.
+  - `package-lock.json`: each entry in `packages`, plus the dependencies that the project and its
+    workspaces declare.
+- **32,768 characters in one `requirements.txt` line**, with continuation lines joined and without
+  the comment (422). That is room for about 380 `--hash` values.
+- **100 warnings per scan.** The rest are only counted, in a last line `N more warnings not shown`.
+  Warnings about the whole scan, such as "nothing was checked", are always kept. Uploaded text shown
+  in a warning is cut at 200 characters.
+
+All three can be changed (see [Configuration](#configuration)).
 
 #### Limits on text
 
@@ -250,7 +269,9 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
 **Bounded resources.**
 - Request bodies are limited by `Content-Length` and, for chunked uploads, by counting bytes
   as they arrive. Reading stops at the limit.
-- Scans are capped at 5000 dependencies.
+- Parsing stops at a limit on entries and on line length, and a scan stores a limited number of
+  warnings (see [Limits on size](#limits-on-size)). Scans are capped at 5000 dependencies.
+- Manifests are parsed in a worker thread, so a slow one doesn't hold up other requests.
 - OSV calls run under one overall deadline, with retries, jittered backoff, `Retry-After`
   support and bounded concurrency.
 
@@ -386,7 +407,10 @@ All settings are environment variables, read by
 | `OSV_BASE_URL` | `https://api.osv.dev` |
 | `OSV_TOTAL_TIMEOUT` | `60` seconds per scan's OSV calls |
 | `MAX_UPLOAD_BYTES` | `2097152` (2 MiB) |
-| `MAX_DEPENDENCIES_PER_SCAN` | `5000` |
+| `MAX_DEPENDENCIES_PER_SCAN` | `5000`, after deduplication |
+| `MAX_MANIFEST_ENTRIES` | `30000`, before deduplication |
+| `MAX_REQUIREMENT_LINE_LENGTH` | `32768` characters |
+| `MAX_WARNINGS_PER_SCAN` | `100` |
 
 ## How this was built
 

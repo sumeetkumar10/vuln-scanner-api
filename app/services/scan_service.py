@@ -20,7 +20,14 @@ from pathlib import PurePosixPath, PureWindowsPath
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.core.errors import AppError, NotFoundError, PayloadTooLargeError, ScanFailedError
+from app.core.errors import (
+    AppError,
+    InvalidUploadError,
+    NotFoundError,
+    PayloadTooLargeError,
+    ScanFailedError,
+)
+from app.core.text import UNSTORABLE, is_storable
 from app.core.types import ScanStatus, Severity
 from app.db.models import Finding, Scan, ScanDependency
 from app.parsers.base import ParsedDependency, ParsedManifest, PinStatus
@@ -42,6 +49,7 @@ logger = logging.getLogger(__name__)
 
 CANCELLED = "cancelled"
 INTERNAL_ERROR = "internal error"
+MAX_FILENAME_LENGTH = 255  # the longest file name on common file systems
 
 type DependencyKey = tuple[str, str | None]
 
@@ -69,6 +77,7 @@ class ScanService:
         self, content: bytes, *, filename: str, format_name: str | None = None
     ) -> ScanReport:
         filename = _basename(filename)
+        _check_filename(filename)
         manifest = self._registry.parse(content, filename=filename or None, format_name=format_name)
         limit = self._settings.max_dependencies_per_scan
         if len(manifest.dependencies) > limit:
@@ -163,6 +172,16 @@ def _key(dep: ParsedDependency) -> DependencyKey:
 def _basename(filename: str) -> str:
     """Strip any client-side directory (browsers may send ``C:\\path\\file``)."""
     return PureWindowsPath(PurePosixPath(filename).name).name
+
+
+def _check_filename(filename: str) -> None:
+    """Reject rather than clean: the report must show the name that was sent, and the name also
+    decides the format. No real file has such a name.
+    """
+    if len(filename) > MAX_FILENAME_LENGTH:
+        raise InvalidUploadError(f"file name is longer than {MAX_FILENAME_LENGTH} characters")
+    if not is_storable(filename):
+        raise InvalidUploadError(f"file name {UNSTORABLE}")
 
 
 def _pending_scan(

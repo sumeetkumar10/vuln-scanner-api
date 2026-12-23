@@ -18,7 +18,8 @@ _PROBLEMS = {
     for code, text in {
         413: "Upload or dependency count over the limit",
         415: "Unknown manifest format",
-        422: "Malformed or undecodable manifest, or invalid request",
+        422: "Malformed or undecodable manifest, text that can't be stored, or invalid request",
+        500: "Unexpected error",
         502: "OSV unavailable; the scan is saved as failed (see scan_id)",
     }.items()
 }

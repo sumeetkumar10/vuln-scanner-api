@@ -13,9 +13,10 @@ npm registry tarball stays pinned, with a warning (see ``npm_resolved``).
 """
 
 from app.core.errors import ManifestParseError
+from app.core.text import shorten
 from app.core.types import JsonObject
 from app.parsers.base import Ecosystem, ParsedDependency, ParsedManifest
-from app.parsers.npm import exact_version, load_json_object, try_json_object
+from app.parsers.npm import load_json_object, pinned_version, try_json_object
 from app.parsers.npm_resolved import ResolvedChecks
 from app.parsers.npm_workspaces import WorkspaceMatcher
 
@@ -80,8 +81,9 @@ class PackageLockJsonParser:
         data = load_json_object(text, "package-lock.json")
         lockfile_version = data.get("lockfileVersion")
         if lockfile_version not in SUPPORTED_VERSIONS:
+            shown = shorten(repr(lockfile_version), 40)
             raise ManifestParseError(
-                f"Unsupported package-lock.json lockfileVersion {lockfile_version!r}; "
+                f"Unsupported package-lock.json lockfileVersion {shown}; "
                 "only versions 2 and 3 are supported. Regenerate it with npm 7 or newer."
             )
         packages = data.get("packages")
@@ -90,7 +92,7 @@ class PackageLockJsonParser:
         for path, entry in packages.items():
             if not isinstance(entry, dict):
                 raise ManifestParseError(
-                    f"package-lock.json entry '{path[:200]}' must be an object"
+                    f"package-lock.json entry '{shorten(path)}' must be an object"
                 )
 
         matcher = WorkspaceMatcher(packages.get("", {}).get("workspaces"))
@@ -180,7 +182,7 @@ class PackageLockJsonParser:
         is_dev = entry.get("dev") is True  # devOptional may install in production
         raw_version = _text(entry.get("version"))
         resolved = (_text(entry.get("resolved")) or "").lower()  # schemes ignore case
-        version = exact_version(raw_version) if raw_version else None
+        version = pinned_version(raw_version, path) if raw_version else None
 
         if resolved.startswith(_NON_REGISTRY_RESOLVED):
             reason = f"non-registry source ({resolved.split(':', 1)[0]})"

@@ -157,10 +157,18 @@ All errors are `application/problem+json` ([RFC 7807](https://www.rfc-editor.org
 |---|---|
 | 413 | Request body over the upload limit (2 MiB + 64 KiB for the multipart wrapping), or more than 5000 dependencies |
 | 415 | Unknown manifest format |
-| 422 | Malformed or undecodable manifest, `package-lock.json` v1, a `package-lock.json` sent as `package.json`, or an invalid request |
+| 422 | Malformed or undecodable manifest, `package-lock.json` v1, a `package-lock.json` sent as `package.json`, text or a file name that can't be stored or is too long (see [Limits on text](#limits-on-text)), or an invalid request |
 | 404 | Unknown scan id |
 | 502 | OSV unreachable or too slow. The scan is saved as `failed`, and the body carries `scan_id`. |
-| 500 | Unexpected error after the scan was saved. The scan is `failed`, and the body carries `scan_id`. |
+| 500 | Unexpected error. If the scan was already saved, it is `failed` and the body carries `scan_id`. The details are only in the server log. |
+
+#### Limits on text
+
+- Package names can have up to 300 characters, versions 255 and the upload's file name 255. Longer
+  ones are rejected, never cut.
+- A NUL character or a lone surrogate in a file name or in anything else that would be stored is
+  rejected too, because PostgreSQL can't store it.
+- JSON that is nested too deeply, or has a number with thousands of digits, is rejected.
 
 ## Architecture
 

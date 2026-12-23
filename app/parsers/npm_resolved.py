@@ -13,6 +13,7 @@ from collections.abc import Collection
 from itertools import islice
 from urllib.parse import SplitResult, unquote, urlsplit
 
+from app.core.text import shorten
 from app.parsers.npm import exact_version
 
 _REGISTRY_HOSTS = frozenset({"registry.npmjs.org", "registry.yarnpkg.com"})
@@ -125,11 +126,7 @@ def _shown_host(url: SplitResult | None) -> str:
 
 
 def _label(name: str, version: str) -> str:
-    return f"{_cut(name)}@{_cut(version)}"
-
-
-def _cut(text: str) -> str:
-    return text if len(text) <= _MAX_SHOWN else f"{text[:_MAX_SHOWN]}..."
+    return f"{shorten(name, _MAX_SHOWN)}@{shorten(version, _MAX_SHOWN)}"
 
 
 def _packages(packages: Collection[object]) -> str:

@@ -1178,11 +1178,26 @@ exceptions; UTF-16 files with a BOM are decoded.
 
   | | Before | After |
   |---|---|---|
-  | all cached | 563 MB | 137 MB |
-  | all fetched | 573 MB | 129 MB |
+  | all cached | 563 MB | 139 MB (up to 144 MB when repeated) |
+  | all fetched | 573 MB | 134 MB |
 
 - Loading in chunks alone wasn't enough (197 MB). The kept copies are also dropped before the findings
   are saved, OSV's list of matches is dropped before loading, and short repeated text is shared.
+- Repeated text is shared through a dict that belongs to one scan, not with `sys.intern`: Python 3.12.3
+  (Codespace) never frees interned text, 3.12.16 (Docker image) does, and `requires-python` allows both.
+  Five cached scans in a row in one process on 3.12.3, each with 30,000 other advisories:
+
+  | Scan | Peak, `sys.intern` | Peak, dict | Live memory blocks kept, `sys.intern` | dict |
+  |---|---|---|---|---|
+  | 1 | 137 MB | 139 MB | 87,000 | 42,000 |
+  | 2 | 143 MB | 138 MB | 133,000 | 43,000 |
+  | 3 | 153 MB | 144 MB | 178,000 | 42,000 |
+  | 4 | 155 MB | 144 MB | 223,000 | 43,000 |
+  | 5 | 158 MB | 138 MB | 267,000 | 42,000 |
+
+  The process itself stays up to 144 MB above idle after a scan, because Python keeps freed memory for
+  reuse. One test checks that memory doesn't grow per scan, another that `sys.intern` isn't used in
+  `app/`, because the first can't notice it on a Python that frees interned text.
 - The longest time the event loop is blocked is still about 1 s, while SQLAlchemy saves 10,000 findings.
   It isn't caused by the advisories, and only large scans have it.
 - Chunk size: 100 and 250 need the same memory, 1,000 about 15 MB more. It is a constant, not a setting.

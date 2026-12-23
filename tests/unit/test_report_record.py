@@ -1,7 +1,11 @@
 """Only the fields the report needs are kept of an advisory (F15b), and the report can't tell."""
 
+import ast
+import gc
 import json
 import random
+import tracemalloc
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -152,3 +156,74 @@ def test_what_is_kept() -> None:
             for name in ("Some_Pkg", "b")
         ],
     }
+
+
+# ------------------------------------------------------------------ nothing outlives a scan
+
+
+def _one_scan(number: int) -> None:
+    """2,000 advisories with short text that no other scan has, handled as in a scan."""
+    shared: dict[str, str] = {}
+    kept = []
+    for i in range(2_000):
+        unique = f"{number}-{i}"
+        entry = {
+            "package": {"ecosystem": "PyPI", "name": "pkg"},
+            "ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": f"1.{unique}"}]}],
+            "severity": [{"type": f"T-{unique}", f"key-{unique}": "x"}],
+        }
+        record = {"id": f"ADV-{unique}", "aliases": [f"CVE-{unique}"], "affected": [entry]}
+        kept.append(report_record(record, {(Ecosystem.PYPI, "pkg")}, shared))
+    for small in kept[:20]:
+        _candidate(small, (Ecosystem.PYPI, "pkg"), "1.0")
+
+
+def test_memory_returns_to_where_it_started_after_each_scan() -> None:
+    """Python 3.12.3 never frees interned text, so a global table would grow with every scan."""
+    _one_scan(0)  # fills caches that have a fixed size
+    gc.collect()
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        for number in range(1, 6):
+            _one_scan(number)
+        gc.collect()
+        grown = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        tracemalloc.stop()
+    assert grown < 200_000, f"{grown:,} bytes are still in use after 5 scans"
+
+
+def test_text_is_never_interned() -> None:
+    """Whether interned text is freed depends on the patch version, so the test above can't tell
+    on every Python.
+    """
+    app = Path(__file__).resolve().parents[2] / "app"
+    files = list(app.rglob("*.py"))
+    assert files
+    for path in files:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            used = (isinstance(node, ast.Attribute) and node.attr == "intern") or (
+                isinstance(node, ast.ImportFrom)
+                and node.module == "sys"
+                and any(alias.name == "intern" for alias in node.names)
+            )
+            assert not used, f"{path} uses sys.intern"
+
+
+def test_equal_short_text_is_shared_within_a_scan() -> None:
+    def parsed(vuln_id: str) -> JsonObject:
+        entry = {
+            "package": {"ecosystem": "PyPI", "name": "pkg"},
+            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0.0.1"}]}],
+        }
+        record: JsonObject = json.loads(json.dumps({"id": vuln_id, "affected": [entry]}))
+        return record
+
+    shared: dict[str, str] = {}
+    packages = {(Ecosystem.PYPI, "pkg")}
+    [a], [b] = (report_record(parsed(i), packages, shared)["affected"] for i in ("A", "B"))
+    assert a == b
+    [event_a], [event_b] = a["ranges"][0]["events"], b["ranges"][0]["events"]
+    assert event_a["introduced"] is event_b["introduced"]
+    assert next(iter(event_a)) is next(iter(event_b))

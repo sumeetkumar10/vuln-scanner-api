@@ -6,7 +6,6 @@ advisory can't fail a scan.
 """
 
 import logging
-import sys
 from collections.abc import Collection
 from typing import Any
 
@@ -117,41 +116,50 @@ _ENTRY_FIELDS = ("ranges", "severity")
 _PACKAGE_FIELDS = ("ecosystem", "name")
 
 
-def report_record(vuln: JsonObject, packages: Collection[Package]) -> JsonObject:
+def report_record(
+    vuln: JsonObject, packages: Collection[Package], shared: dict[str, str] | None = None
+) -> JsonObject:
     """A small copy of a record for the report on ``packages`` (normalized names).
 
     A scan can need 30,000 records, and most of their size is text, links, version lists and other
     packages. The report built from the copy is the same. The full record is what is cached.
+
+    Records given the same ``shared`` dict have one copy of each key and short text. It must belong
+    to one scan. Not ``sys.intern``: some versions of Python 3.12 never free interned text.
     """
-    kept = _pick(vuln, _RECORD_FIELDS)
+    if shared is None:
+        shared = {}
+    kept = _pick(vuln, _RECORD_FIELDS, shared)
     kept["summary"] = summary_text(vuln)
     if "database_specific" in vuln:
         specific = vuln["database_specific"]
         kept["database_specific"] = (
-            _pick(specific, _DATABASE_FIELDS) if isinstance(specific, dict) else {}
+            _pick(specific, _DATABASE_FIELDS, shared) if isinstance(specific, dict) else {}
         )
     if "affected" in vuln:
         kept["affected"] = [
-            {"package": _pick(entry["package"], _PACKAGE_FIELDS), **_pick(entry, _ENTRY_FIELDS)}
+            {
+                "package": _pick(entry["package"], _PACKAGE_FIELDS, shared),
+                **_pick(entry, _ENTRY_FIELDS, shared),
+            }
             for entry in _affected_entries(vuln, packages)
         ]
     return kept
 
 
-def _pick(source: JsonObject, fields: tuple[str, ...]) -> JsonObject:
-    return {field: _shared(source[field]) for field in fields if field in source}
+def _pick(source: JsonObject, fields: tuple[str, ...], shared: dict[str, str]) -> JsonObject:
+    return {field: _shared(source[field], shared) for field in fields if field in source}
 
 
-def _shared(value: Any) -> Any:  # Any: JSON of every type
-    """The same JSON with one copy of each key and short text for all records.
+def _shared(value: Any, shared: dict[str, str]) -> Any:  # Any: JSON of every type
+    """The same JSON, with keys and short text taken from ``shared`` if they are already there.
 
-    Every parsed record has its own copies of "events", "ECOSYSTEM", "0" and so on. Interned text is
-    freed like any other once nothing uses it.
+    Every parsed record has its own copies of "events", "ECOSYSTEM", "0" and so on.
     """
     if isinstance(value, dict):
-        return {sys.intern(key): _shared(item) for key, item in value.items()}
+        return {shared.setdefault(key, key): _shared(v, shared) for key, v in value.items()}
     if isinstance(value, list):
-        return [_shared(item) for item in value]
+        return [_shared(item, shared) for item in value]
     if isinstance(value, str) and len(value) <= _MAX_SHARED:
-        return sys.intern(value)
+        return shared.setdefault(value, value)
     return value

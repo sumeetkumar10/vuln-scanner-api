@@ -329,15 +329,16 @@ def small_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_scan_that_hits_the_deadline_keeps_its_finished_chunks(
     committed: Sessions, settings: Settings, osv_mock: OsvMock
 ) -> None:
-    """So a retry gets further. The deadline is shared: each chunk alone would fit in it."""
+    """So a retry gets further."""
     ids = [f"GHSA-{i}" for i in range(7)]
     osv_mock.add("PyPI", "pkg", "1.0", *map(_record, ids))
 
-    async def slow(_: httpx.Request) -> None:
-        await asyncio.sleep(0.25)
+    async def hang_in_the_third_chunk(request: httpx.Request) -> None:
+        if request.url.path.endswith(tuple(ids[4:])):
+            await asyncio.sleep(3600)
 
-    osv_mock.before_detail = slow
-    limited = settings.model_copy(update={"osv_total_timeout": 0.6})
+    osv_mock.before_detail = hang_in_the_third_chunk
+    limited = settings.model_copy(update={"osv_total_timeout": 3})
     async with httpx.AsyncClient(base_url=OSV_TEST_BASE_URL) as http:
         service = ScanService(committed, OsvService(OsvClient(http, limited), committed), limited)
         with pytest.raises(UpstreamUnavailableError, match="overall deadline"):
@@ -346,6 +347,7 @@ async def test_scan_that_hits_the_deadline_keeps_its_finished_chunks(
         assert first == ids[:4]
 
         osv_mock.fetched.clear()
+        osv_mock.before_detail = None
         report = await service.create_scan(MANIFEST, filename="requirements.txt")
     assert sorted(osv_mock.fetched) == ids[4:]
     assert [f.id for f in report.packages[0].findings] == ids

@@ -81,9 +81,10 @@ class OsvService:
         # Only these small copies are kept; full records are gone after their chunk.
         records: dict[str, JsonObject] = {}
         withdrawn: list[str] = []
+        shared: dict[str, str] = {}  # text the copies have in common; gone with this call
 
         def keep(vuln_id: str, record: JsonObject) -> None:
-            small = report_record(record, packages[vuln_id])
+            small = report_record(record, packages[vuln_id], shared)
             if is_withdrawn(small):
                 withdrawn.append(vuln_id)
             else:

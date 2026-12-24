@@ -357,6 +357,8 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
 uv run pytest                          # everything (integration tests need Postgres)
 uv run pytest -m "not integration"     # unit tests only
 uv run ruff check . && uv run ruff format --check . && uv run mypy app tests scripts
+# search for parser bugs with random manifests (about half an hour)
+uv run pytest tests/unit/parsers/test_properties.py --hypothesis-profile=long
 ```
 
 - **No real network in tests.** An autouse [respx](https://lundberg.github.io/respx/)
@@ -367,6 +369,10 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy app tests scr
   - Tests never refetch them.
   - Synthetic `SYNTH-*` records cover cases that real data doesn't, such as CVSS v2 only.
     Each one is documented.
+- **Property tests for the parsers.** [Hypothesis](https://hypothesis.readthedocs.io/) writes
+  realistic manifests with known contents and checks that no package is lost, that comments and
+  unknown keys change nothing, that credentials never show, and that any upload gives a storable
+  result or a 4xx. CI uses a fixed seed.
 - **Integration tests against real PostgreSQL.** End-to-end tests run the real app, lifespan
   included, against Postgres, with a fake OSV built from the fixtures. They cover pagination,
   cache staleness, retries, deadlines, cancellation, 404 details, withdrawn advisories,

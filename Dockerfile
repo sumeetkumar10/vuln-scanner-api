@@ -1,5 +1,5 @@
-# syntax=docker/dockerfile:1.7
 # Base images are pinned by tag and multi-arch index digest; Dependabot proposes updates.
+# No "# syntax" line: BuildKit's built-in Dockerfile frontend is used, not a pulled image.
 
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
@@ -14,7 +14,8 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini README.md ./
-RUN uv sync --frozen --no-dev
+# --offline: everything is installed or bundled with uv, so a download here is an error.
+RUN uv sync --frozen --no-dev --offline
 
 # -------------------------------------------------------------- runtime stage
 FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS runtime

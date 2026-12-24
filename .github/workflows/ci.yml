@@ -40,6 +40,8 @@ jobs:
       - run: uv sync --locked
       # The Dockerfile uv image and every setup-uv step must pin the same uv version.
       - run: uv run --no-sync python scripts/check_uv_pin.py
+      # Build backend, images, BuildKit and SBOM generator: nothing by tag alone.
+      - run: uv run --no-sync python scripts/check_build_pins.py
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy app tests scripts

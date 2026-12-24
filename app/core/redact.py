@@ -15,6 +15,7 @@ Every step takes linear time: a position is searched at most a fixed number of t
 """
 
 import re
+import string
 
 HIDDEN = "***"
 
@@ -27,11 +28,12 @@ _NO_SCHEME = r"(?:\A|(?<=[\"'`()\[\]{}<>=,;|]))[/\\]{2,}"
 _START_RE = re.compile(
     rf"(?<![a-z])(?:https?|ftps?|sftp|ssh):[/\\]*|:[/\\]{{2,}}|{_NO_SCHEME}", re.IGNORECASE
 )
-_SCHEME_NAME_RE = re.compile(r"[a-z0-9.+-]*\Z")
+_SCHEME_CHARACTERS = f"{string.ascii_lowercase}{string.digits}.+-"
 _KNOWN_SCHEMES = frozenset({"", "http", "https", "ftp", "ftps", "sftp", "ssh", "git", "file"})
 # "git:/host/a": one slash after a scheme that _START_RE doesn't know. Not a drive ("C:/a").
 _ONE_SLASH_RE = re.compile(r"(?<=[a-z0-9+.-][a-z0-9+.-]):[/\\]", re.IGNORECASE)
 _DRIVE_RE = re.compile(r"[a-z]:", re.IGNORECASE)
+_OPEN_END_RE = re.compile(rf"{_NO_SCHEME}([^/\\]+)\Z")
 _AUTHORITY_END_RE = re.compile(r"[/\\?#]")
 _QUERY_RE = re.compile(r"[?#]")
 _PATH_END_RE = re.compile(f"[?#]|{_START_RE.pattern}", re.IGNORECASE)
@@ -100,9 +102,17 @@ def _redact_word(word: str) -> tuple[str, bool, bool]:
         return f"{HIDDEN}@{rest}{trailing}", False, False
 
     out = [_without_scheme(before)]
-    in_word = _LAST_AT_IN_WORD_RE.match(core)
+    in_word = _LAST_AT_IN_WORD_RE.match(core) if last_at > 0 else None
     last_at_in_word = in_word.end() - 1 if in_word else -1
+    # After the last of these, a URL has no scheme and no user part.
+    last_special = max(last_at, core.rfind(":"), core.rfind("%")) + 1
     while start is not None:
+        if not start[0].strip("/\\") and start.start() >= last_special:
+            end = _find(_QUERY_RE, core, start.start())
+            path = core[start.start() : end]
+            rest = _query_and_fragment(core[end:], is_git=path.endswith(".git"))
+            is_open = end == len(core) and _is_open(core, trailing)
+            return "".join([*out, path, rest, trailing]), False, is_open
         scheme = _scheme(core, start)
         ssh = scheme.endswith("ssh")
         out.append(start[0])
@@ -141,6 +151,14 @@ def _redact_word(word: str) -> tuple[str, bool, bool]:
     return "".join(out) + trailing, False, False
 
 
+def _is_open(core: str, trailing: str) -> bool:
+    """Whether a word ends in "//host" that may be a user name with a space: "//to ken@host"."""
+    last_slash = max(core.rfind("/"), core.rfind("\\"))
+    slashes = len(core[: last_slash + 1].rstrip("/\\"))
+    end = _OPEN_END_RE.match(core, slashes)
+    return end is not None and not trailing and not _CLEAR_HOST_RE.match(end[1])
+
+
 def _is_clear(
     user: str, at: str, host: str, at_follows: bool, at_in_word_follows: bool, *, ssh: bool
 ) -> bool:
@@ -170,8 +188,8 @@ def _scheme(text: str, start: re.Match[str]) -> str:
     if not colon:
         return ""
     end = start.start() + len(before)
-    name = _SCHEME_NAME_RE.search(text[max(0, end - 12) : end].lower())
-    return name[0] if name else ""
+    tail = text[max(0, end - 12) : end].lower()
+    return tail[len(tail.rstrip(_SCHEME_CHARACTERS)) :]
 
 
 def _is_path(scheme: str, start: str, authority: str, at_follows: bool) -> bool:
@@ -188,6 +206,8 @@ def _is_path(scheme: str, start: str, authority: str, at_follows: bool) -> bool:
 
 def _without_scheme(text: str) -> str:
     """user:password@host/path, git@host:path, github:org/repo and anything that isn't a URL."""
+    if "@" not in text and "?" not in text and "#" not in text:
+        return text
     leading = _LEADING_RE.match(text)
     body_start = leading.end() if leading else 0
     prefix = _PREFIX_RE.match(text, body_start)
@@ -221,6 +241,8 @@ def _before_a_query(text: str) -> str | None:
 
     None if it is something else, or has no "?" or "#".
     """
+    if "?" not in text and "#" not in text:
+        return None
     leading = _LEADING_RE.match(text)
     start = leading.end() if leading else 0
     prefix = _PREFIX_RE.match(text, start)

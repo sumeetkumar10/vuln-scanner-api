@@ -235,9 +235,9 @@ anything is stored, returned or logged:
   references (`@v1.0`, `#main`) are kept.
 - If it isn't clear where the user part ends, more is hidden, up to the whole rest of the text.
 - **Not covered:** a secret in the path of a URL (`https://host/TOKEN/a.whl`) or in place of a commit
-  reference in a git URL (`git+https://host/a.git#TOKEN`), a token without a password after a
-  single slash (`/TOKEN@host`, which looks like a path), and a URL written as a package name or as an exact version (`a===https://...`), because names and versions are reported and
-  sent to OSV as they are.
+  reference in a git URL (`git+https://host/a.git#TOKEN`), a token without a password after a single
+  slash (`/TOKEN@host`, which looks like a path), and a URL written as a package name or as an exact
+  version (`a===https://...`), because names and versions are reported and sent to OSV as they are.
 
 **Scans saved by versions before 1.0.0rc2 keep the original text, including any credentials.** There is
 no migration. If you uploaded manifests with credentials in URLs, delete those scans from the

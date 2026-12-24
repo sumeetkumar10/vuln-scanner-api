@@ -2,6 +2,7 @@
 
 import json
 import random
+import sys
 import time
 
 import pytest
@@ -252,6 +253,9 @@ def test_paths_and_slashes_without_credentials_are_unchanged(text: str) -> None:
         ("'https://h.example/x','git:/s3cret@host/y'", "'https://h.example/x','***@host/y'"),
         ("https://h.example/x,user:s3cret@host/y", "https://h.example/x,***@host/y"),
         ("https://h.example/x','git@h.example:a/b", "https://h.example/x','git@h.example:a/b"),
+        ("//s3cret ken@host/x", "//***"),
+        ("a=//s3cret ken@host/x", "a=//***"),
+        ("https://h.example/a,//b,//s3cret ken@host/x", "https://h.example/a,//b,//***"),
         ("github:org/repo?u=https://h.example/s3cret", "github:org/repo?***"),
         ("\\\\host\\x?t=s3cret", "\\\\host\\x?***"),
     ],
@@ -414,10 +418,18 @@ SIZE = 2 * 1024 * 1024
         "\\",
     ],
 )
-@pytest.mark.parametrize("ends", [("", ""), ("https://", "@h.example"), ("https://a.b/#", "!")])
+@pytest.mark.parametrize(
+    "ends", [("", ""), ("https://", "@h.example"), ("https://a.b/#", "!"), ("", "?a")]
+)
 def test_two_megabytes_take_linear_time(unit: str, ends: tuple[str, str]) -> None:
     size = SIZE if ends == ("", "") else SIZE // 4
     text = ends[0] + unit * (size // len(unit)) + ends[1]
-    start = time.process_time()
-    redact_urls(text)
-    assert time.process_time() - start < 3
+    tracer = sys.gettrace()  # coverage, which can double the time of a loop over short words
+    sys.settrace(None)
+    try:
+        start = time.process_time()
+        redact_urls(text)
+        seconds = time.process_time() - start
+    finally:
+        sys.settrace(tracer)
+    assert seconds < 3

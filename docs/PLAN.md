@@ -198,6 +198,8 @@ vuln-scanner-api/
 ├── tests/
 │   ├── conftest.py                # app/client fixtures, autouse respx (assert_all_mocked)
 │   ├── osv_fixtures.py            # read-only fixture loaders
+│   ├── strategies/                # Hypothesis: realistic manifests with known contents, hostile
+│   │                              # uploads (milestone 3)
 │   ├── fixtures/
 │   │   ├── manifests/             # requirements.txt, package.json, lock v3, lock v1 (rejected)
 │   │   └── osv/
@@ -763,6 +765,21 @@ raw input value.
   - both OSV calls of a scan get the same `Deadline`; each fits alone, together → 502
   - requests reuse the single lifespan `httpx.AsyncClient`
   - POST and GET return byte-identical reports
+- Property tests for the parsers (Hypothesis): `tests/unit/parsers/test_properties.py`, and
+  `tests/integration/test_parser_properties.py` for real inserts. The strategies build a manifest from
+  parts that each know their packages and warnings, so the expected result never comes from the code
+  under test. For all three formats:
+  1. nothing is lost: exactly the expected packages, versions, dev flags and warnings; a lockfile entry
+     that isn't an object, or a file read as another format, is an error
+  2. comments, blank lines, harmless options, unknown JSON keys, line endings and encodings change
+     nothing
+  3. adding a package never removes or changes another one
+  4. any upload gives a result PostgreSQL can store, or a 4xx `AppError`
+  5. credentials in URLs are never in the result or the error
+  6. deduplicating twice changes nothing, and order doesn't change which packages are reported
+  - Profiles in `tests/conftest.py`: `ci` (default) has a fixed seed, no deadline and 100 examples per
+    test, 1,000 for "any upload". `long` (`--hypothesis-profile=long`) has random seeds and 100 times
+    as many examples.
 - CI also runs `alembic upgrade head && alembic check && alembic downgrade base && alembic upgrade head`.
 - End-to-end tests run the real app (lifespan included) through ASGI against Postgres, with a
   fake OSV (`tests/integration/osv_mock.py`) that answers only from the frozen fixtures plus
@@ -1290,3 +1307,17 @@ exceptions; UTF-16 files with a BOM are decoded.
   Starlette builds their absolute URL from the `Host` header.
 - The 12 real lockfiles, 9 small npm lockfiles and the repository's manifests give the same packages,
   queries, texts and warnings as before. None of them has credentials in a shown text.
+
+**2026-12-24: milestone 3, property tests for the parsers**
+- Hypothesis 6.177.0, a dev dependency only; the Docker image is built without dev dependencies.
+- The tests were checked by putting F2, F3, F4, F5 and F7 back one at a time, in a copy of the
+  repository. Each part of each bug is caught with the fixed seed. The first version of the hostile
+  uploads missed deeply nested JSON and over-long versions, because too few uploads got past the first
+  checks.
+- The fixed seed gives the same examples for the same command and code. Hypothesis also uses constants
+  from the loaded app modules, so changing one in `app/` can change the examples.
+- A comment after a requirement (`a==1  # x \`) that ends in a backslash isn't generated: pip then drops
+  the next line, and so do we. A whole comment line that does is generated (F2).
+- Not generated, because it is documented as not covered (F18): a secret in a URL's path, or a URL
+  written as an exact version (`a===https://…`).
+- First run of the `long` profile: 290,000 random examples (20 minutes, two processes) found no bug.

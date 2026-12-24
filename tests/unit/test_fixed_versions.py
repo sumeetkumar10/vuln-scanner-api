@@ -55,19 +55,20 @@ def test_unparseable_installed_version(caplog: pytest.LogCaptureFixture) -> None
     assert info.warning in caplog.text
 
 
-def test_unparseable_installed_version_without_fixes_is_no_fix() -> None:
+def test_unparseable_installed_version_after_last_affected_is_unknown() -> None:
     info = extract(load_vuln("GHSA-29mw-wpgm-hmr9"), NPM, "lodash.trim", "not-semver")
-    assert info == FixInfo((), ("4.5.1",), None, False)  # nothing to compare: no warning
+    assert info == FixInfo((), ("4.5.1",), None, None)  # nothing to compare: no warning
 
 
 def test_unavailable_details_are_unknown() -> None:
     assert unavailable() == FixInfo((), (), None, None, None)
 
 
-def test_lodash_trim_has_no_fix() -> None:
+def test_lodash_trim_with_only_last_affected_is_unknown() -> None:
+    # Versions after 4.5.1 may be safe, so "no fix" would mislead (F16).
     info = extract(load_vuln("GHSA-29mw-wpgm-hmr9"), NPM, "lodash.trim", "4.5.1")
     assert info == FixInfo(
-        fixed=(), last_affected=("4.5.1",), recommended_fix=None, fix_available=False
+        fixed=(), last_affected=("4.5.1",), recommended_fix=None, fix_available=None
     )
 
 
@@ -186,9 +187,9 @@ def test_npm_name_is_case_sensitive() -> None:
         ],
     ],
 )
-def test_malformed_shapes_never_raise(affected: object) -> None:
+def test_malformed_shapes_never_raise_and_are_unknown(affected: object) -> None:
     record: JsonObject = {"id": "TEST-1", "affected": affected}
-    assert extract(record, PYPI, "pkg", "1.0") == FixInfo((), (), None, False)
+    assert extract(record, PYPI, "pkg", "1.0") == FixInfo((), (), None, None)
 
 
 def test_malformed_affected_list_never_raises_and_is_unknown() -> None:

@@ -142,12 +142,32 @@ Running the same scan later will give different results as advisories are publis
 
 | Field | Meaning |
 |---|---|
-| `fix_available` | `true`: a fixed version newer than yours exists. `false`: checked, and none is newer. `null`: **unknown** (for example, the advisory details couldn't be fetched). It never says "no fix" without proof. |
+| `fix_available` | `true`: a fixed version newer than yours exists. `false`: the advisory's version ranges show that there is none. `null`: **unknown**. See [`fix_available`](#fix_available). |
 | `recommended_fix` | The smallest fixed version above the installed one. Stable releases are preferred. |
 | `recommended_version` | Per package: the highest `recommended_fix` among findings with `fix_available: true`. It is **not** a promise that the package is clean afterwards (see [Limitations](#limitations)). |
 | `unresolved_findings` | Findings that upgrading to `recommended_version` does not address (`fix_available` false or null). |
 | `major_upgrade` | The upgrade crosses a breaking-version boundary. PyPI uses the epoch plus the first release number. npm uses the caret rule, so `0.1.x → 0.2.0` counts as major. |
 | `summary` | `null` (with `packages: []`) unless `status` is `completed`, so a failed scan can never look clean. |
+
+#### `fix_available`
+
+| Value | Meaning | What to do |
+|---|---|---|
+| `true` | A fixed version newer than yours exists. | Upgrade to `recommended_fix`. |
+| `false` | Every version range in the advisory could be read, and none has a fixed version above yours. | Upgrading doesn't help yet. Look for a workaround or a replacement. |
+| `null` | Unknown: the advisory doesn't prove either. | Open the finding's `url`, and don't treat it as "no fix". |
+
+The value is `null` when no newer fixed version is known and any of these is true:
+
+- The advisory lists the last affected version (`last_affected`) but no fix. Later versions may be safe.
+- It has a range of Git commits, which the scanner can't compare with versions.
+- Its ranges are missing or malformed, end in a `limit`, or it has only a list of affected versions.
+- A version can't be compared, or the advisory's details are unavailable.
+
+When several databases publish the same issue, the finding has `true` if any copy has it, and `false`
+only if all copies do.
+
+In code, compare with `false` explicitly: `if not fix_available` would treat unknown as "no fix".
 
 ### Errors
 
@@ -235,10 +255,13 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
   PostgreSQL can't store) also give a warning and aren't cached.
 - An answer that isn't clearly "no vulnerabilities" fails the scan, for example an error in place of
   a package's list of advisories.
-- `fix_available` has three states, so "unknown" is never presented as "no fix".
+- `fix_available` has three states, so "unknown" is never presented as "no fix". It is `false` only
+  if every version range of the advisory proves it.
 - A malformed field in one advisory is logged and treated as missing. It never fails the
   scan or hides the finding.
-- Withdrawn advisories are skipped, and the report lists them in a warning.
+- Withdrawn advisories are skipped, and the report lists them in a warning. An advisory only counts as
+  withdrawn with a valid timestamp that has a timezone. With any other value, such as `"false"`, the
+  finding stays and the report has a warning.
 - A manifest with no dependencies completes with a warning that nothing was checked, so it can't
   pass for a clean scan.
 

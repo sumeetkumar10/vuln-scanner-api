@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.advisory import read_withdrawn, timestamp
 from app.core.types import JsonObject
 from app.db.models import OsvVulnerability
 
@@ -155,27 +156,15 @@ def _row(record: JsonObject) -> _Row | None:
     if not isinstance(vuln_id, str) or not vuln_id:
         logger.warning("OSV record without an id not cached")
         return None
-    modified = _timestamp(record.get("modified"))
+    modified = timestamp(record.get("modified"))
     if modified is None:
         logger.warning("OSV record %s not cached: missing or invalid 'modified'", vuln_id)
         return None
-    raw_withdrawn = record.get("withdrawn")
-    withdrawn = _timestamp(raw_withdrawn)
-    if raw_withdrawn is not None and withdrawn is None:
+    withdrawn = read_withdrawn(record)
+    if withdrawn.invalid:
         logger.warning("OSV record %s not cached: invalid 'withdrawn'", vuln_id)
         return None
-    return _Row(vuln_id, modified, withdrawn, record)
-
-
-def _timestamp(value: object) -> datetime | None:
-    """Parse an OSV RFC 3339 timestamp; must carry a timezone (OSV uses UTC 'Z')."""
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)  # 3.11+: accepts 'Z', truncates >6 digits
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else None
+    return _Row(vuln_id, modified, withdrawn.at, record)
 
 
 def _chunks[T](items: Sequence[T], size: int) -> Iterator[Sequence[T]]:

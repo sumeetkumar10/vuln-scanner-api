@@ -12,7 +12,8 @@
    (``report_record``), because full records of a large scan would take over 500 MB.
 4. IDs whose details returned 404 or can't be read are reported as unavailable (kept, never
    dropped).
-5. Withdrawn advisories are removed from the per-dependency lists and reported apart.
+5. Withdrawn advisories are removed from the per-dependency lists and reported apart. One with an
+   invalid ``withdrawn`` is kept, and also reported apart.
 
 Both OSV calls of one scan share a single ``Deadline`` (``OSV_TOTAL_TIMEOUT``).
 This service owns its short cache transactions; it holds no transaction open while
@@ -29,6 +30,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clients.osv import OsvClient, OsvQuery, VulnRef
+from app.core.advisory import read_withdrawn
 from app.core.types import JsonObject
 from app.db.models import OsvVulnerability
 from app.parsers.base import ParsedDependency
@@ -57,6 +59,7 @@ class OsvResult:
     unavailable: set[str] = field(default_factory=set)  # details returned 404 or are unreadable
     unreadable: list[str] = field(default_factory=list)  # sorted; only the unreadable ones
     withdrawn: list[str] = field(default_factory=list)  # sorted; ignored, never reported
+    invalid_withdrawn: list[str] = field(default_factory=list)  # sorted; reported as usual
 
 
 class OsvService:
@@ -81,14 +84,17 @@ class OsvService:
         # Only these small copies are kept; full records are gone after their chunk.
         records: dict[str, JsonObject] = {}
         withdrawn: list[str] = []
+        invalid_withdrawn: list[str] = []
         shared: dict[str, str] = {}  # text the copies have in common; gone with this call
 
         def keep(vuln_id: str, record: JsonObject) -> None:
             small = report_record(record, packages[vuln_id], shared)
             if is_withdrawn(small):
                 withdrawn.append(vuln_id)
-            else:
-                records[vuln_id] = small
+                return
+            if read_withdrawn(small).invalid:
+                invalid_withdrawn.append(vuln_id)
+            records[vuln_id] = small
 
         to_fetch: list[str] = []
         for chunk in batched(latest, _CHUNK):
@@ -136,6 +142,7 @@ class OsvService:
             unavailable={*missing, *unreadable},
             unreadable=sorted(unreadable),
             withdrawn=withdrawn,
+            invalid_withdrawn=sorted(invalid_withdrawn),
         )
 
     async def _load(self, vuln_ids: Sequence[str]) -> dict[str, OsvVulnerability]:

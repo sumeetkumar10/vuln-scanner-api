@@ -111,7 +111,8 @@ POST /api/v1/scans (multipart: file, optional format=)
                  of its records is kept
               c. IDs whose details return 404 or can't be read → unavailable (kept, never
                  dropped); the unreadable ones are listed in a warning
-              d. withdrawn advisories removed (cached, never reported; listed in a warning)
+              d. withdrawn advisories removed (cached, never reported; listed in a warning);
+                 ones with an invalid `withdrawn` are kept (not cached; listed in a warning)
          5. services/findings.py, per package, in a worker thread; more than
             MAX_FINDINGS_PER_SCAN findings → 413, scan failed:
               severity.score + fixed_versions.extract (fix unknown + warning when no
@@ -149,6 +150,7 @@ vuln-scanner-api/
 │   ├── core/
 │   │   ├── config.py              # pydantic-settings: all URLs, timeouts, limits
 │   │   ├── errors.py              # domain exceptions → problem+json (the only HTTP mapping)
+│   │   ├── advisory.py            # timestamps and the one check of `withdrawn` (milestone 3)
 │   │   ├── limits.py              # ParseLimits, longest advisory id (milestone 3)
 │   │   ├── logging.py
 │   │   ├── text.py                # storable text, shortening echoed input (milestone 3)
@@ -282,7 +284,8 @@ class ManifestParser(Protocol):
     removing the comment. Longer → 422. Room for about 380 sha256 hashes.
   - **Warnings:** `MAX_WARNINGS_PER_SCAN` (100). `WarningList.add()` takes a template and its parts, so
     a warning over the limit is counted but never built. `add_scan_wide()` ignores the limit:
-    nothing checked, unidentified workspaces, the two `resolved` warnings, withdrawn advisories.
+    nothing checked, unidentified workspaces, the two `resolved` warnings, and the three lists of
+    advisories (withdrawn, invalid `withdrawn`, unreadable).
     Uploaded text is cut at 200 characters per part; every warning at 2,000, as a backstop.
 - **JSON:** nesting too deep for Python, or a number with too many digits, is a 422, also while
   detecting the format.
@@ -428,10 +431,16 @@ class ManifestParser(Protocol):
   - `fix_available` is tri-state (`bool | None`), so the report never claims "no fix" without
     proof:
     - `true`: a newer fixed version exists.
-    - `false`: checked, and no fixed version is above the installed one, or none is listed
-      (e.g. lodash.trim: `last_affected` only).
-    - `null`: unknown. The installed version can't be parsed, or nothing comparable is newer
-      but a fixed version can't be parsed, or the record's details are unavailable (404).
+    - `false`: proven. No fixed version is above the installed one (or none is listed), and every
+      range of every matching `affected[]` entry is a readable `ECOSYSTEM` or `SEMVER` range: it has
+      events, each with exactly one key, `introduced` (at least once) or `fixed`, and a version that
+      can be parsed.
+    - `null`: unknown, in every other case. There is no newer fixed version, and:
+      - there is a `last_affected` (e.g. lodash.trim) or `limit`: later versions may be safe;
+      - there is a `GIT` range, also next to a readable range, because its fix can't be compared;
+      - ranges or events are missing, empty or malformed, or there is only a `versions` list;
+      - the installed version or a fixed version can't be parsed;
+      - the record's details are unavailable (404 or unreadable).
   - `warning`: set when a version can't be parsed (installed, or one of the fixed versions).
     It is also logged. **Step 6 adds these warnings to the scan's warnings**, which are
     persisted in `scans.warnings`, so GET shows them too.
@@ -440,10 +449,12 @@ class ManifestParser(Protocol):
   severity still falls back to the top-level fields, but `extract()` returns
   `fix_available` null (no proof of "no fix") with a warning that goes into the scan
   warnings.
-- **Withdrawn advisories** (`withdrawn` is a non-empty string) are skipped. They stay in the
+- **Withdrawn advisories** (`withdrawn` is a valid timestamp with a timezone) are skipped. They stay in the
   cache but are never reported; the scan gets one warning listing their IDs
-  (`ignored withdrawn advisories: …`). A malformed `withdrawn` is logged and treated as not
-  withdrawn, so it can't hide a finding.
+  (`ignored withdrawn advisories: …`). With any other value except null, such as `"false"`, `""` or a
+  number, the finding is kept, the record isn't cached, and the scan gets a warning
+  (`advisories with an invalid withdrawn date, reported as not withdrawn: …`).
+  `core/advisory.py: read_withdrawn()` is the only check, used for the report and for the cache.
 - **Details unavailable:** when an ID from querybatch returns 404 or an unreadable record, it is kept as a finding with
   severity UNKNOWN, summary "details unavailable", `severity_source="unavailable"`, no
   fixed versions, `recommended_fix` null and `fix_available` null (unknown;
@@ -469,8 +480,9 @@ class ManifestParser(Protocol):
 - **Scan warnings** (persisted in `scans.warnings`, in this order, exact duplicates removed):
   parser warnings, then each kept finding's warnings (the merged version-comparison warning
   under the kept ID plus every group member's own `FixInfo.warning`, e.g. one copy's
-  "no affected[] entry"), then the withdrawn-advisories warning, then the unreadable-advisories
-  warning (`advisory details could not be read, reported as unknown: …`). Both list up to 50 IDs, then
+  "no affected[] entry"), then the withdrawn-advisories warning, the invalid-`withdrawn`
+  warning, and the unreadable-advisories
+  warning (`advisory details could not be read, reported as unknown: …`). Each lists up to 50 IDs, then
   "and N more", and are never left out. A 404 gives no warning.
   Parser and finding warnings share the limit of `MAX_WARNINGS_PER_SCAN`. If any were left out, the
   last line is `N more warnings not shown`.
@@ -501,7 +513,7 @@ class ManifestParser(Protocol):
 | status | enum `scan_status` | pending, completed, failed |
 | error | text null | failure reason |
 | content_sha256 | char(64) | traceability / future dedupe |
-| warnings | text[] | parser warnings (e.g. skipped `-r` includes), version-comparison and no-matching-entry warnings, and the withdrawn-advisories warning (step 6); default `{}`; persisted so GET returns the same report as POST |
+| warnings | text[] | parser warnings (e.g. skipped `-r` includes), version-comparison and no-matching-entry warnings, and the lists of withdrawn, invalid-`withdrawn` and unreadable advisories; default `{}`; persisted so GET returns the same report as POST |
 | total_packages, vulnerable_packages, unverifiable_packages | int | summary |
 | critical_count, high_count, medium_count, low_count, none_count, unknown_count | int | summary, after alias dedupe; `none_count` (CVSS 0.0) added in migration 0002 |
 | created_at, completed_at | timestamptz | |
@@ -681,7 +693,7 @@ raw input value.
   - severity cases: `affected[].severity` preferred, v4-only, v2-only, the GHSA-label fallback
   - fix cases: minimist 1.2.5 → recommended 1.2.6; installed above every fix → none,
     `fix_available` false; unparseable installed version → none, `fix_available` null and a
-    warning; lodash.trim → `fix_available` false; a stable fix is preferred over a smaller
+    warning; lodash.trim (`last_affected` only) → `fix_available` null; a stable fix is preferred over a smaller
     pre-release unless the installed version is a pre-release
   - ranged dependencies are unverifiable and never sent to OSV
   - lockfile v2/v3 accepted, v1 → 422; a lockfile sent as package.json → 422
@@ -702,6 +714,9 @@ raw input value.
   - unexpected OSV responses (F15): each unreadable batch item → 502; each unreadable advisory →
     UNKNOWN while the others keep their severity; size limits exactly at and one over, plain and gzip; a
     bomb is never unpacked; every response closed across retries
+  - malformed advisory fields (F16): one record per invalid `withdrawn` and per range that proves nothing,
+    each also next to a readable entry with an older and with a newer fix; alias groups with true, false
+    and null; the package fields with all three states
   - randomly damaged advisories (fixed seeds) never raise, neither when scored nor when saved
   - chunks (F15b): the report is the same for any chunk size; a scan that hits the shared deadline keeps
     its finished chunks; no transaction is open while waiting on OSV; report code reads only kept fields
@@ -1209,3 +1224,22 @@ exceptions; UTF-16 files with a BOM are decoded.
   takes over 2 s per advisory.
 - Reports were compared before and after for the 12 real lockfiles from F4 and all 21 advisory
   fixtures, with an empty and a filled cache: byte-identical apart from the scan id and timestamps.
+
+**2026-12-24: milestone 3, malformed advisory fields (F16)**
+- `last_affected` without a newer fixed version gives `fix_available` null, not false: versions after it
+  may be safe, so "no fix" would mislead.
+- A `GIT` range also prevents false when it is next to a readable range without a newer fix. Its fix may
+  be newer, and commits can't be compared with versions.
+- An event with two keys, or an `introduced` that isn't a version, counts as malformed. OSV allows one
+  key per event.
+- These cases give no scan warning. The value itself says "unknown", and `last_affected` alone is
+  common, so warnings about it would crowd out others.
+- `recommended_version`, `major_upgrade` and `unresolved_findings` needed no change: only findings with
+  true give a recommendation, and null already counted as unresolved.
+- No new field is kept in memory: `ranges` was already kept, and entries with only `versions` are
+  recognised by their missing `ranges`.
+- Reports were compared before and after for all 21 advisory fixtures at 21 installed versions and for
+  the 12 real lockfiles, with an empty and a filled cache. Only `fix_available` changed, from false to
+  null, in four packages with `last_affected` and no fix: `lodash.trim` and `lodash.trimend`
+  (GHSA-29mw-wpgm-hmr9), `lodash.template` and `lodash-template` (GHSA-35jh-r3h4-6jhm). None of the
+  lockfiles has them.

@@ -188,12 +188,13 @@ def collect_warnings(
     findings: Iterable[FindingData] = (),
     withdrawn: Sequence[str] = (),
     *,
+    invalid_withdrawn: Sequence[str] = (),
     unreadable: Sequence[str] = (),
     omitted: int = 0,
     limit: int = ParseLimits.max_warnings,
 ) -> list[str]:
-    """The warnings to save: from the parser, the findings, then withdrawn and
-    unreadable advisories.
+    """The warnings to save: from the parser, the findings, then withdrawn
+    advisories, ones with an invalid ``withdrawn`` and unreadable ones.
 
     Exact duplicates are removed. ``omitted`` is how many the parser already left out. Finding
     warnings over the limit are left out too, and the last line says how many in total.
@@ -204,6 +205,11 @@ def collect_warnings(
             warnings.add(warning)
     if withdrawn:
         warnings.add_scan_wide(f"ignored withdrawn advisories: {_id_list(withdrawn)}")
+    if invalid_withdrawn:
+        warnings.add_scan_wide(
+            "advisories with an invalid withdrawn date, reported as not withdrawn: "
+            f"{_id_list(invalid_withdrawn)}"
+        )
     if unreadable:
         warnings.add_scan_wide(
             f"advisory details could not be read, reported as unknown: {_id_list(unreadable)}"

@@ -26,14 +26,16 @@ class WarningList:
 
     def add(self, template: str, *parts: object) -> None:
         """Add ``template.format(*parts)`` with each part shortened, or just the text."""
-        if not parts and shorten(template, MAX_WARNING_LENGTH) in self._warnings:
+        warning = "" if parts else shorten(template, MAX_WARNING_LENGTH)
+        if not parts and warning in self._warnings:
             return
         if len(self._warnings) >= self._limit:
             self.omitted += 1
             return
-        self.add_scan_wide(
-            template.format(*(shorten(str(part)) for part in parts)) if parts else template
-        )
+        if parts:
+            self.add_scan_wide(template.format(*(shorten(str(part)) for part in parts)))
+        else:
+            self._warnings[warning] = None
 
     def add_scan_wide(self, warning: str) -> None:
         """Add a warning that must never be left out."""

@@ -16,7 +16,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.base import Base
 from tests.integration.osv_mock import OsvMock
-from tests.secrets import Secret, leaked, make_secret, urls_with_secret
+from tests.secrets import (
+    SCHEMES,
+    SLASHES,
+    Secret,
+    leaked,
+    make_secret,
+    random_url,
+    urls_with_secret,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -210,6 +218,76 @@ async def test_malformed_urls_and_tokens(
         (LOCK, _lock({}, {"dependencies": {"b": url}})),
     ):
         await _check(api, sessions, caplog, content, filename, [secret])
+
+
+@pytest.mark.parametrize("prefix", ["", "file:", "npm:"])
+async def test_every_scheme_after_a_file_prefix(
+    api: httpx.AsyncClient,
+    osv_mock: OsvMock,
+    sessions: Sessions,
+    caplog: pytest.LogCaptureFixture,
+    prefix: str,
+) -> None:
+    """A link's spec is "file:" and its ``resolved``, whatever that is."""
+    secrets, links, declared = [], {}, {}
+    for number, (scheme, slashes) in enumerate(
+        (scheme, slashes) for scheme in ["", *SCHEMES] for slashes in SLASHES
+    ):
+        secret = Secret(f"file{number:03}")
+        secrets.append(secret)
+        url = f"{prefix}{scheme}{':' if scheme else ''}{slashes}user:{secret.text}@host/"
+        links[f"node_modules/a{number}"] = {"link": True, "resolved": url}
+        declared[f"b{number}"] = f"file:{url}"
+    content = json.dumps(
+        {"lockfileVersion": 3, "packages": {"": {"dependencies": declared}, **links}}
+    )
+    resp = await _check(api, sessions, caplog, content, LOCK, secrets)
+    assert resp.status_code == 201, resp.text
+    assert len(resp.json()["packages"]) == 2 * len(secrets)
+    resp = await _check(api, sessions, caplog, json.dumps({"dependencies": declared}), PKG, secrets)
+    assert resp.status_code == 201, resp.text
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "'//{}@host/'",
+        '"//{}@host/"',
+        "pkg==//{}@host",
+        "pkg=='//user:{}@host'",
+        "pkg[//{}@host]",
+        "pkg (//{}@host)",
+        "pkg==1,//{}@host",
+        "<//{}@host/x>",
+        "'///{}@host/'",
+    ],
+)
+async def test_scheme_less_urls_in_error_details(
+    api: httpx.AsyncClient,
+    osv_mock: OsvMock,
+    sessions: Sessions,
+    caplog: pytest.LogCaptureFixture,
+    line: str,
+) -> None:
+    secret = Secret("detail")
+    content = line.format(secret.text) + "\n"
+    resp = await _check(api, sessions, caplog, content, REQ, [secret])
+    assert resp.status_code == 422
+    assert "//***" in resp.json()["detail"]
+
+
+async def test_random_forms(
+    api: httpx.AsyncClient,
+    osv_mock: OsvMock,
+    sessions: Sessions,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    rng = random.Random(33)  # noqa: S311
+    for number in range(150):
+        secret = make_secret(rng, number)
+        _, text = random_url(secret, rng)
+        filename, content, _ = PLACES[rng.choice(["req-no-egg", "package-json", "lock-link"])]
+        await _check(api, sessions, caplog, content(text), filename, [secret])
 
 
 async def test_random_uploads(

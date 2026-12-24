@@ -1,5 +1,6 @@
 """Credentials in URLs are replaced before text is stored, returned or logged (F18)."""
 
+import json
 import random
 import time
 
@@ -9,7 +10,9 @@ from app.core.errors import ManifestParseError
 from app.core.redact import redact_urls
 from app.core.text import shorten
 from app.core.warnings import WarningList
-from tests.secrets import leaked, make_secret, urls_with_secret
+from app.parsers import base, npm_resolved
+from app.parsers.registry import default_registry
+from tests.secrets import SCHEMES, SLASHES, leaked, make_secret, random_url, urls_with_secret
 
 
 @pytest.mark.parametrize(
@@ -191,6 +194,130 @@ def test_error_extras_are_redacted() -> None:
     assert "s3cret" not in str(ManifestParseError("https://u:s3cret@h.example"))
 
 
+@pytest.mark.parametrize("slashes", SLASHES)
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_file_prefix_does_not_hide_the_scheme(scheme: str, slashes: str) -> None:
+    for prefix in ("file:", "npm:", "file:npm:", "FILE:"):
+        text = f"{prefix}{scheme}:{slashes}user:s3cret@host/"
+        assert "s3cret" not in redact_urls(text), text
+        assert redact_urls(text).endswith("***@host/")
+
+
+@pytest.mark.parametrize("slashes", ["//", "///", "////", "\\\\", "\\\\\\", "/\\"])
+def test_scheme_less_url_in_a_word(slashes: str) -> None:
+    for before in ("", "'", '"', "`", "(", "[", "{", "<", "=", "pkg==", ",", "a[b]=='", "a>=1,"):
+        for user in ("s3cret", "user:s3cret", ":s3cret", "git:s3cret"):
+            text = f"{before}{slashes}{user}@host/x"
+            assert redact_urls(text) == f"{before}{slashes}***@host/x"
+        for tail in ("?t=s3cret", "#t=s3cret"):
+            text = f"{before}{slashes}host/x{tail}"
+            assert redact_urls(text) == f"{before}{slashes}host/x{tail[0]}***"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "'//server/share/x'",
+        "a==//server/x",
+        "'/home/me/a@b/x'",
+        "a=/home/me/a@b",
+        "a,/b//c@d/x",
+        "'./a//b@c/x'",
+        "a=//",
+        "x // y",
+        "# ==//== #",
+        "https://h.example/a//b@c/x",
+        "https://h.example/a=//b/x",
+        "https://h.example/a,//b~c/x",
+        "https://h.example//@scope/pkg",
+        "'https://h.example/x', 'https://h.example/y'",
+        "file:///home/me/a@b/x",
+        "file:///C:/libs/a@b/x",
+        "file:////server/share/a@b",
+        "file:/home/me/a@b",
+        "git+file:///srv/git/a.git@v1#egg=a",
+        "https://@h.example/x",
+    ],
+)
+def test_paths_and_slashes_without_credentials_are_unchanged(text: str) -> None:
+    assert redact_urls(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("file:///user:s3cret@host/x", "file:///***@host/x"),
+        ("file:///s3cret@host/x", "file:///***@host/x"),
+        ("file:////user:s3/cret@host/x", "file:////***@host/x"),
+        ("'https://h.example/x','git:/s3cret@host/y'", "'https://h.example/x','***@host/y'"),
+        ("https://h.example/x,user:s3cret@host/y", "https://h.example/x,***@host/y"),
+        ("https://h.example/x','git@h.example:a/b", "https://h.example/x','git@h.example:a/b"),
+        ("github:org/repo?u=https://h.example/s3cret", "github:org/repo?***"),
+        ("\\\\host\\x?t=s3cret", "\\\\host\\x?***"),
+    ],
+)
+def test_more_places_for_a_secret(text: str, expected: str) -> None:
+    assert redact_urls(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://@s/phttps://@s/p",
+        "ssh://,@s/phttp:gitfile://@s/p",
+        "npm:file:@@:///~",
+        "github:#file://./a",
+        "file:.@https://~//x",
+    ],
+)
+def test_redacting_twice_gives_the_same_text(text: str) -> None:
+    assert redact_urls(redact_urls(text)) == redact_urls(text)
+
+
+def test_a_reason_with_the_spec_is_redacted_too() -> None:
+    spec = "^1 || https://u:s3cret@h.example/x"
+    content = json.dumps({"dependencies": {"a": spec}}).encode()
+    [dep] = default_registry.parse(content, filename="package.json").dependencies
+    assert dep.raw_spec == "^1 || https://***@h.example/x"
+    assert dep.unverifiable_reason == "version range ^1 || https://***@h.example/x"
+
+
+def test_labels_are_only_built_for_the_examples(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def counted(text: str, limit: int = 200) -> str:
+        calls.append(text)
+        return shorten(text, limit)
+
+    monkeypatch.setattr(npm_resolved, "shorten", counted)
+    url = "https://registry.npmjs.org/b/-/b-1.0.0.tgz"
+    entry = {"version": "1.0.0", "resolved": url}
+    packages = {f"node_modules/a{i}": entry for i in range(100)}
+    content = json.dumps({"lockfileVersion": 3, "packages": packages}).encode()
+    [warning] = default_registry.parse(content).warnings
+    assert "for 100 packages" in warning
+    assert warning.endswith("a4@1.0.0 (URL has b@1.0.0) and 95 more")
+    assert len(calls) == 5 * 4
+
+
+def test_accepted_files_build_no_text_for_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def counted(text: str, limit: int = 200) -> str:
+        calls.append(text)
+        return shorten(text, limit)
+
+    monkeypatch.setattr(base, "shorten", counted)
+    folder = "/".join(["a"] * 500)
+    packages = {
+        "": {"workspaces": ["a/**"]},
+        folder: {"dependencies": {f"p{i}": "1" for i in range(500)}},
+    }
+    content = json.dumps({"lockfileVersion": 3, "packages": packages}).encode()
+    assert len(default_registry.parse(content).dependencies) == 500
+    assert calls == []
+
+
 # ------------------------------------------------------------------ random
 
 
@@ -206,6 +333,39 @@ def test_random_urls_never_show_a_secret_and_stay_redacted() -> None:
         assert redact_urls(redacted) == redacted, (url, redacted)
         for cut in (15, 25, 40):
             assert not leaked(secret, shorten(redact_urls(shorten(url, cut)), 30))
+
+
+def test_random_forms_never_show_a_secret() -> None:
+    rng = random.Random(33)  # noqa: S311
+    for number in range(20_000):
+        secret = make_secret(rng, number)
+        kind, text = random_url(secret, rng)
+        redacted = redact_urls(text)
+        assert not leaked(secret, redacted), (kind, text, redacted)
+        assert redact_urls(redacted) == redacted, (kind, text, redacted)
+
+
+def _only_hides_more(before: str, after: str) -> bool:
+    """Whether ``after`` is ``before`` with some parts replaced by ``***``."""
+    position = 0
+    for part in after.split("***"):
+        position = before.find(part, position)
+        if position < 0:
+            return False
+        position += len(part)
+    return True
+
+
+def test_a_second_pass_over_random_pieces_only_hides_more() -> None:
+    pieces = ["https://", "ssh://", "file://", "//", "\\\\", "file:", "npm:", "github:", "http:"]
+    pieces += ["git", "user", "h.example", "[::1]", "@", "@", ":", "/", "\\", "?", "#", "&", "="]
+    pieces += [",", "'", "(", ")", "egg=a", "a.git", "8443", " ", "%40", "***", ".", "~", "@s/p"]
+    rng = random.Random(33)  # noqa: S311
+    for _ in range(40_000):
+        text = "".join(rng.choices(pieces, k=rng.randint(3, 11)))
+        redacted = redact_urls(text)
+        assert _only_hides_more(text, redacted), (text, redacted)
+        assert _only_hides_more(redacted, redact_urls(redacted)), (text, redacted)
 
 
 # ------------------------------------------------------------------ time
@@ -245,6 +405,13 @@ SIZE = 2 * 1024 * 1024
         "'",
         "https://[",
         "git+",
+        "=//",
+        ",//a",
+        "'//a@",
+        "=//a:b@c/",
+        "file:",
+        "file:///a@",
+        "\\",
     ],
 )
 @pytest.mark.parametrize("ends", [("", ""), ("https://", "@h.example"), ("https://a.b/#", "!")])

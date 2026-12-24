@@ -289,18 +289,25 @@ class ManifestParser(Protocol):
     advisories (withdrawn, invalid `withdrawn`, unreadable).
     Uploaded text is cut at 200 characters per part; every warning at 2,000, as a backstop.
 - **Credentials in URLs** (F18): `core/redact.py: redact_urls()` is the only place that decides what is
-  hidden. It takes linear time and gives the same text when applied twice. It is applied:
+  hidden. It takes linear time. Applied twice, it can only hide more. It is applied:
   - in `ParserRegistry.parse()`, to `raw_spec` and `unverifiable_reason` of every format, after parsing
     and deduplication, so it can't change results;
   - in `shorten()`, before the cut, so in every warning (`WarningList`) and every message that quotes
     input. A URL cut before its `@` would still show the password;
   - in `AppError`, to the whole message, including the text that packaging puts in its own errors.
-  - `package-lock.json` also reads the scheme for "non-registry source (…)" from the redacted URL.
+  - `package-lock.json` reads the scheme for "non-registry source (…)" from the redacted URL, unless it
+    is a known one.
   - Rules: the user part becomes `***` except a bare `git`; a query becomes `?***`; of a fragment only
     `egg=<name>` and, for git URLs, a commit reference is kept. An `@` in the path is kept if the host
     before it is clear: it has a dot or is `localhost` or an IP address, or the `@` starts a path
     segment (`/@scope`). Otherwise everything up to the last `@` goes. Without a readable host after
     that, so does the rest of the text.
+  - `//user@host` without a scheme is found at the start of a word and after quotes, brackets, `=`, `,`,
+    `;` and `|`. `a//b@c` is a path.
+  - `file:///path` is a path only if `file` is the scheme directly in front of the slashes, and its first
+    segment has no `user@` or `user:` (a drive such as `C:` is fine).
+  - Text that is only needed for an error or a shown example is built only then, because redaction
+    makes `shorten()` slower than a plain cut.
   - Names and versions aren't redacted, because they are results and are sent to OSV.
 - **JSON:** nesting too deep for Python, or a number with too many digits, is a 422, also while
   detecting the format.
@@ -1271,6 +1278,11 @@ exceptions; UTF-16 files with a BOM are decoded.
   host with a port. Hiding more is preferred, so a git URL on a host without a dot loses its host and
   path: `git+https://gitserver/a.git@v1` is shown as `git+https://***@v1`. With a dot in it, the first
   part is read as the host, as pip and npm do.
+- A token without a password after a single slash (`/token@host`, `file:/token@host`) can't be told from
+  a normal path, so it is kept.
+- Redacting twice gave another text for about 1 in 2,500 random strings. One cause was an empty user part
+  (`https://@host`), which got a `***` that looked like the end of a longer user part. It is now left
+  alone. Jumbles of URL parts can still lose more the second time; they never show more.
 - A bare fragment of a git URL is a commit reference by definition, so it is kept.
 - Rows saved by older versions keep their text (no migration). README and CHANGELOG advise deleting those
   scans and rotating the credentials.

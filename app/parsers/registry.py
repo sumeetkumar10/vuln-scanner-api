@@ -91,7 +91,11 @@ class ParserRegistry:
 
 def _redacted(dep: ParsedDependency) -> ParsedDependency:
     raw_spec = redact_urls(dep.raw_spec)
-    reason = dep.unverifiable_reason and redact_urls(dep.unverifiable_reason)
+    reason = dep.unverifiable_reason
+    if reason and reason.endswith(f" {dep.raw_spec}"):  # "version range <spec>": don't do it twice
+        reason = redact_urls(reason[: -len(dep.raw_spec)]) + raw_spec
+    elif reason:
+        reason = redact_urls(reason)
     if raw_spec == dep.raw_spec and reason == dep.unverifiable_reason:
         return dep
     return replace(dep, raw_spec=raw_spec, unverifiable_reason=reason)

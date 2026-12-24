@@ -10,8 +10,9 @@ and placed last in string order, never dropped.
 stable releases: a pre-release is recommended only if no stable fix is above the
 installed version, or the installed version is itself a pre-release.
 
-When no ``affected[]`` entry matches the package, ``fix_available`` is None (unknown)
-with a warning: without an entry there is no proof of "no fix".
+``fix_available`` is False only with proof: every range of every matching entry must be
+readable (``_can_prove_no_fix``) and no fixed version above the installed one. Otherwise it is
+None (unknown). When no ``affected[]`` entry matches the package there is also a warning.
 
 ``merge`` combines the fix data of one alias group (the same issue published by
 several databases), so a fix known to only one of them is still reported.
@@ -40,9 +41,8 @@ class FixInfo:
     last_affected: tuple[str, ...]
     # See the module docstring; None if there is none or the versions can't be compared.
     recommended_fix: str | None
-    # True: a newer fixed version exists. False: checked, and no fixed version is above
-    # the installed one (or none is listed). None: unknown, because a version can't be
-    # compared or the record's details are unavailable. Never claims "no fix" without proof.
+    # True: a newer fixed version exists. False: every range was readable, and no fixed version
+    # is above the installed one (or none is listed). None: unknown. See the module docstring.
     fix_available: bool | None
     # Set when a version can't be parsed; step 6 adds it to the scan's warnings.
     warning: str | None = None
@@ -84,6 +84,8 @@ def extract(
     )
     if warning is not None:
         logger.warning("%s", warning)
+    if available is False and not all(_can_prove_no_fix(entry, ecosystem) for entry in entries):
+        available = None
     return FixInfo(
         fixed=sorted_fixed,
         last_affected=_sorted_versions(ecosystem, last_affected),
@@ -196,6 +198,42 @@ def _version_events(entry: JsonObject, vuln_id: str) -> list[JsonObject]:
     return events
 
 
+def _can_prove_no_fix(entry: JsonObject, ecosystem: Ecosystem) -> bool:
+    """Whether the entry has ranges and each of them would show a fix if there was one.
+
+    GIT ranges hold commits, and after ``last_affected`` or ``limit`` later versions may be safe.
+    """
+    ranges = entry.get("ranges")
+    return (
+        isinstance(ranges, list)
+        and bool(ranges)
+        and all(_is_conclusive(version_range, ecosystem) for version_range in ranges)
+    )
+
+
+def _is_conclusive(version_range: object, ecosystem: Ecosystem) -> bool:
+    if not isinstance(version_range, dict):
+        return False
+    range_type, events = version_range.get("type"), version_range.get("events")
+    if not isinstance(range_type, str) or range_type not in _VERSION_RANGE_TYPES:
+        return False
+    if not isinstance(events, list):
+        return False
+    introduced = False
+    for event in events:
+        # OSV allows one key per event.
+        if not isinstance(event, dict) or len(event) != 1:
+            return False
+        [(kind, version)] = event.items()
+        if kind not in ("introduced", "fixed") or not isinstance(version, str):
+            return False
+        # "0" means "from the beginning" and isn't a valid npm version.
+        if version != "0" and _parse(ecosystem, version) is None:
+            return False
+        introduced = introduced or kind == "introduced"
+    return introduced
+
+
 def _parse(ecosystem: Ecosystem, version: str) -> Version | semver.Version | None:
     match ecosystem:
         case Ecosystem.PYPI:
@@ -231,7 +269,11 @@ def _recommend(
     installed_version: str,
     vuln_id: str,
 ) -> tuple[str | None, bool | None, str | None]:
-    """Return (recommended_fix, fix_available, warning)."""
+    """Return (recommended_fix, fix_available, warning).
+
+    ``fix_available`` is False if none of ``sorted_fixed`` is newer; the caller must check that the
+    ranges prove it.
+    """
     if not sorted_fixed:
         return None, False, None
     installed = _parse(ecosystem, installed_version)

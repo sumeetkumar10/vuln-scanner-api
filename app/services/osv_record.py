@@ -12,6 +12,7 @@ from typing import Any
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from app.core.advisory import read_withdrawn
 from app.core.types import JsonObject
 from app.parsers.base import Ecosystem
 
@@ -86,14 +87,7 @@ def _package(entry: object) -> Package | None:
 
 
 def is_withdrawn(vuln: JsonObject) -> bool:
-    value = vuln.get("withdrawn")
-    if value is None:
-        return False
-    if isinstance(value, str):
-        return bool(value.strip())
-    # A malformed field must never hide a finding: treat it as not withdrawn.
-    logger.warning("OSV record %s: 'withdrawn' is not a string; ignored", record_id(vuln))
-    return False
+    return read_withdrawn(vuln).at is not None
 
 
 def summary_text(vuln: JsonObject) -> str:

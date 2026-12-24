@@ -133,7 +133,7 @@ class ScanService:
         osv.records.clear()  # not needed while the findings are saved, which takes memory too
 
         ordered = [f for dep in pinned for f in by_key[_key(dep)]]
-        warnings = self._warnings(manifest, ordered, osv.withdrawn, osv.unreadable)
+        warnings = self._warnings(manifest, ordered, osv)
         counts = summarize(
             total_packages=len(manifest.dependencies),
             unverifiable_packages=len(manifest.dependencies) - len(pinned),
@@ -169,14 +169,15 @@ class ScanService:
         self,
         manifest: ParsedManifest,
         findings: Sequence[FindingData] = (),
-        withdrawn: Sequence[str] = (),
-        unreadable: Sequence[str] = (),
+        osv: OsvResult | None = None,
     ) -> list[str]:
+        osv = osv or OsvResult()
         return collect_warnings(
             manifest.warnings,
             findings,
-            withdrawn,
-            unreadable=unreadable,
+            osv.withdrawn,
+            invalid_withdrawn=osv.invalid_withdrawn,
+            unreadable=osv.unreadable,
             omitted=manifest.omitted_warnings,
             limit=self._settings.max_warnings_per_scan,
         )

@@ -60,6 +60,12 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   advisory whose ID doesn't match is fetched again.
 - A scan that runs out of time (`OSV_TOTAL_TIMEOUT`) keeps the advisories it has fetched in the cache, so
   a retry gets further. Before, nothing was cached until all of them were fetched.
+- An advisory with an invalid `withdrawn` value, such as `"false"`, is no longer left out of the report.
+  Only a timestamp with a timezone counts as withdrawn. Otherwise the finding is kept, with a warning.
+- `fix_available` is `false` ("no fix") only if every version range of the advisory proves it. It is now
+  `null` (unknown) if there is no newer fixed version and the advisory has a last affected version, a
+  range of Git commits or a `limit`, or if its ranges are missing or malformed. Reports of earlier
+  scans keep their value.
 - Git and file sources in `package-lock.json` are recognised whatever the case of the URL scheme.
 
 ### Security

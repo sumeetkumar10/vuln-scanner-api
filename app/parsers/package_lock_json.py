@@ -14,6 +14,7 @@ npm registry tarball stays pinned, with a warning (see ``npm_resolved``).
 
 from app.core.errors import ManifestParseError
 from app.core.limits import ParseLimits
+from app.core.redact import redact_urls
 from app.core.text import shorten
 from app.core.types import JsonObject
 from app.core.warnings import WarningList
@@ -196,7 +197,7 @@ class PackageLockJsonParser:
         version = pinned_version(raw_version, path) if raw_version else None
 
         if resolved.startswith(_NON_REGISTRY_RESOLVED):
-            reason = f"non-registry source ({resolved.split(':', 1)[0]})"
+            reason = f"non-registry source ({redact_urls(resolved).split(':', 1)[0]})"
         elif raw_version is None:
             reason = "no version in the lockfile"
         elif version is None:

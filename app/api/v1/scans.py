@@ -49,7 +49,10 @@ async def create_scan(
         filename=file.filename or "",
         format_name=format_name or None,
     )
-    response.headers["Location"] = str(request.url_for("get_scan", scan_id=str(report.id)))
+    # Relative, because an absolute URL would be built from the Host header.
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    path = request.app.url_path_for("get_scan", scan_id=str(report.id))
+    response.headers["Location"] = f"{root_path}{path}"
     return report
 
 

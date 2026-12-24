@@ -15,6 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.core.redact import redact_urls
 from app.core.text import shorten
 
 logger = logging.getLogger(__name__)
@@ -32,10 +33,11 @@ class AppError(Exception):
     title: str = "Internal error"
 
     def __init__(self, detail: str, *, extra: dict[str, str] | None = None) -> None:
+        detail = redact_urls(detail)  # it can quote an upload; saved with a failed scan too
         super().__init__(detail)
         self.detail = detail
         # RFC 7807 extension members, e.g. {"scan_id": "..."} for a failed scan.
-        self.extra: dict[str, str] = dict(extra or {})
+        self.extra = {key: redact_urls(value) for key, value in (extra or {}).items()}
 
 
 class NotFoundError(AppError):

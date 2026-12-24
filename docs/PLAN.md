@@ -153,6 +153,7 @@ vuln-scanner-api/
 │   │   ├── advisory.py            # timestamps and the one check of `withdrawn` (milestone 3)
 │   │   ├── limits.py              # ParseLimits, longest advisory id (milestone 3)
 │   │   ├── logging.py
+│   │   ├── redact.py              # removes credentials from URLs (milestone 3)
 │   │   ├── text.py                # storable text, shortening echoed input (milestone 3)
 │   │   ├── warnings.py            # WarningList: the capped scan warnings (milestone 3)
 │   │   └── types.py               # JsonObject (documented Any for open-schema JSON); Severity, SeveritySource
@@ -287,6 +288,20 @@ class ManifestParser(Protocol):
     nothing checked, unidentified workspaces, the two `resolved` warnings, and the three lists of
     advisories (withdrawn, invalid `withdrawn`, unreadable).
     Uploaded text is cut at 200 characters per part; every warning at 2,000, as a backstop.
+- **Credentials in URLs** (F18): `core/redact.py: redact_urls()` is the only place that decides what is
+  hidden. It takes linear time and gives the same text when applied twice. It is applied:
+  - in `ParserRegistry.parse()`, to `raw_spec` and `unverifiable_reason` of every format, after parsing
+    and deduplication, so it can't change results;
+  - in `shorten()`, before the cut, so in every warning (`WarningList`) and every message that quotes
+    input. A URL cut before its `@` would still show the password;
+  - in `AppError`, to the whole message, including the text that packaging puts in its own errors.
+  - `package-lock.json` also reads the scheme for "non-registry source (…)" from the redacted URL.
+  - Rules: the user part becomes `***` except a bare `git`; a query becomes `?***`; of a fragment only
+    `egg=<name>` and, for git URLs, a commit reference is kept. An `@` in the path is kept if the host
+    before it is clear: it has a dot or is `localhost` or an IP address, or the `@` starts a path
+    segment (`/@scope`). Otherwise everything up to the last `@` goes. Without a readable host after
+    that, so does the rest of the text.
+  - Names and versions aren't redacted, because they are results and are sent to OSV.
 - **JSON:** nesting too deep for Python, or a number with too many digits, is a 422, also while
   detecting the format.
 - **Deduplication:** the key is `(normalized_name, version)`, with empty versions equal. The
@@ -604,7 +619,9 @@ ScanReport { id, status, error, filename, format, ecosystem, created_at, complet
                               major_upgrade /* true | false | null */, url } ] } ] }
 ```
 
-- POST returns **201** with `Location: /api/v1/scans/{id}`; GET returns 200.
+- POST returns **201** with `Location: /api/v1/scans/{id}`; GET returns 200. The path is relative,
+  starts with `root_path` if one is set, and never uses the `Host` header. Slash redirects are off for
+  the same reason.
 - Unless `status` is `completed`, `summary` is null and `packages` is empty, so a failed or
   pending scan can never read as "no vulnerabilities"; `error` says why it failed.
 - `major_upgrade` is computed when the report is built (not stored): true if
@@ -717,6 +734,9 @@ raw input value.
   - malformed advisory fields (F16): one record per invalid `withdrawn` and per range that proves nothing,
     each also next to a readable entry with an older and with a newer fix; alias groups with true, false
     and null; the package fields with all three states
+  - credentials (F18): a unique secret in every place of every format is absent from POST, GET, every
+    column of every table, errors and the log; also with the `@` beyond every limit, with special
+    characters in passwords, in malformed URLs, and in random uploads (fixed seed)
   - randomly damaged advisories (fixed seeds) never raise, neither when scored nor when saved
   - chunks (F15b): the report is the same for any chunk size; a scan that hits the shared deadline keeps
     its finished chunks; no transaction is open while waiting on OSV; report code reads only kept fields
@@ -1243,3 +1263,18 @@ exceptions; UTF-16 files with a BOM are decoded.
   null, in four packages with `last_affected` and no fix: `lodash.trim` and `lodash.trimend`
   (GHSA-29mw-wpgm-hmr9), `lodash.template` and `lodash-template` (GHSA-35jh-r3h4-6jhm). None of the
   lockfiles has them.
+
+**2026-12-24: milestone 3, credentials in URLs and `Location` (F18)**
+- Redaction is in `shorten()` instead of at each call, so that a new message can't forget it or cut
+  first.
+- Some URLs can be read in two ways. `https://user:12/ab@host` could be a password with a slash or a
+  host with a port. Hiding more is preferred, so a git URL on a host without a dot loses its host and
+  path: `git+https://gitserver/a.git@v1` is shown as `git+https://***@v1`. With a dot in it, the first
+  part is read as the host, as pip and npm do.
+- A bare fragment of a git URL is a commit reference by definition, so it is kept.
+- Rows saved by older versions keep their text (no migration). README and CHANGELOG advise deleting those
+  scans and rotating the credentials.
+- `Location` is now relative, as this plan always said. Approved: slash redirects are turned off, because
+  Starlette builds their absolute URL from the `Host` header.
+- The 12 real lockfiles, 9 small npm lockfiles and the repository's manifests give the same packages,
+  queries, texts and warnings as before. None of them has credentials in a shown text.

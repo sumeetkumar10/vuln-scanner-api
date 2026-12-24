@@ -171,7 +171,7 @@ class RequirementsTxtParser:
         version, reason = _pinned_version(list(req.specifier))
         if version is None:
             if reason is None:  # _pinned_version returns a version or a reason
-                raise RuntimeError(f"no version and no reason for {text!r}")
+                raise RuntimeError(f"{source}: no version and no reason")
             return self._unverifiable(req.name, text, reason, source)
         return ParsedDependency.pinned(
             name=req.name,

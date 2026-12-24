@@ -86,7 +86,7 @@ async def test_requirements_txt_end_to_end(api: httpx.AsyncClient, osv_mock: Osv
 
     assert resp.status_code == 201, resp.text
     body = resp.json()
-    assert resp.headers["location"] == f"http://testserver{SCANS}/{body['id']}"
+    assert resp.headers["location"] == f"{SCANS}/{body['id']}"
     assert body["status"] == "completed"
     assert body["error"] is None
     assert body["format"] == "requirements.txt"

@@ -42,7 +42,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await app.state.http_client.aclose()
             await engine.dispose()
 
-    app = FastAPI(title=settings.app_name, version=__version__, lifespan=lifespan)
+    app = FastAPI(
+        title=settings.app_name,
+        version=__version__,
+        lifespan=lifespan,
+        redirect_slashes=False,  # the redirect would use the Host header
+    )
     app.state.settings = settings
     register_exception_handlers(app)
     app.add_middleware(

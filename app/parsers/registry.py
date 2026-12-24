@@ -4,14 +4,17 @@ To add a format: implement ``ManifestParser`` in a new module and add an
 instance to ``build_default_registry``.
 """
 
+from dataclasses import replace
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 
 from app.core.errors import UnsupportedFormatError
 from app.core.limits import ParseLimits
+from app.core.redact import redact_urls
 from app.core.text import shorten
 from app.parsers.base import (
     ManifestParser,
+    ParsedDependency,
     ParsedManifest,
     check_storable,
     decode_manifest,
@@ -61,9 +64,11 @@ class ParserRegistry:
     def parse(
         self, content: bytes, *, filename: str | None = None, format_name: str | None = None
     ) -> ParsedManifest:
-        """Decode, detect (unless ``format_name`` is given), parse, dedupe and check.
+        """Decode, detect (unless ``format_name`` is given), parse, dedupe, redact and check.
 
         A manifest without any dependency gets a warning, so it can't pass for a clean scan.
+        Credentials in URLs are redacted here for every format, after parsing, so that it can't
+        change what was found. ``shorten`` already did it for warnings and errors.
         """
         text = decode_manifest(content)
         parser = self.get(format_name) if format_name else self.detect(filename, text)
@@ -76,12 +81,24 @@ class ParserRegistry:
         result = ParsedManifest(
             format_name=manifest.format_name,
             ecosystem=manifest.ecosystem,
-            dependencies=dedupe(manifest.dependencies),
+            dependencies=[_redacted(dep) for dep in dedupe(manifest.dependencies)],
             warnings=warnings,
             omitted_warnings=manifest.omitted_warnings,
         )
         check_storable(result)
         return result
+
+
+def _redacted(dep: ParsedDependency) -> ParsedDependency:
+    raw_spec = redact_urls(dep.raw_spec)
+    reason = dep.unverifiable_reason
+    if reason and reason.endswith(f" {dep.raw_spec}"):  # "version range <spec>": don't do it twice
+        reason = redact_urls(reason[: -len(dep.raw_spec)]) + raw_spec
+    elif reason:
+        reason = redact_urls(reason)
+    if raw_spec == dep.raw_spec and reason == dep.unverifiable_reason:
+        return dep
+    return replace(dep, raw_spec=raw_spec, unverifiable_reason=reason)
 
 
 def build_default_registry(limits: ParseLimits = ParseLimits()) -> ParserRegistry:

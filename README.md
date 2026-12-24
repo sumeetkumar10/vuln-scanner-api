@@ -218,6 +218,32 @@ All of them can be changed (see [Configuration](#configuration)).
   rejected too, because PostgreSQL can't store it.
 - JSON that is nested too deeply, or has a number with thousands of digits, is rejected.
 
+#### Credentials in URLs
+
+Private packages are often written with a token in the URL. Such credentials are replaced before
+anything is stored, returned or logged:
+
+| Uploaded | Shown |
+|---|---|
+| `https://user:password@host/a.whl`, `https://TOKEN@host/a.whl` | `https://***@host/a.whl` |
+| `https://host/a.whl?token=abc` | `https://host/a.whl?***` |
+| `https://host/a.whl#egg=a&token=abc` | `https://host/a.whl#egg=a&***` |
+
+- This covers `raw_spec`, `unverifiable_reason`, warnings and error messages. It doesn't change which
+  packages are found or checked.
+- A `git` user without a password (`ssh://git@github.com/org/repo`), `#egg=` names and commit
+  references (`@v1.0`, `#main`) are kept.
+- If it isn't clear where the user part ends, more is hidden, up to the whole rest of the text.
+- **Not covered:** a secret in the path of a URL (`https://host/TOKEN/a.whl`) or in place of a commit
+  reference in a git URL (`git+https://host/a.git#TOKEN`), a token without a password after a single
+  slash (`/TOKEN@host`, which looks like a path), and a URL written as a package name or as an exact
+  version (`a===https://...`), because names and versions are reported and sent to OSV as they are.
+
+**Scans saved by versions before 1.0.0rc2 keep the original text, including any credentials.** There is
+no migration. If you uploaded manifests with credentials in URLs, delete those scans from the
+database (`DELETE FROM scans WHERE id = '...'` also removes their packages and findings), and rotate
+the credentials.
+
 ## Architecture
 
 ```mermaid

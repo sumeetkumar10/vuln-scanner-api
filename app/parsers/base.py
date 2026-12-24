@@ -171,10 +171,9 @@ def decode_manifest(content: bytes) -> str:
 def check_storable(manifest: ParsedManifest) -> None:
     """Reject text that PostgreSQL can't store. Nothing is cut or cleaned to make it fit."""
     for dep in manifest.dependencies:
-        where = f"{shorten(dep.source)}: " if dep.source else ""
         if max(len(dep.name), len(dep.normalized_name)) > MAX_NAME_LENGTH:
             raise ManifestParseError(
-                f"{where}package name is longer than {MAX_NAME_LENGTH} characters"
+                f"{_where(dep.source)}package name is longer than {MAX_NAME_LENGTH} characters"
             )
         if dep.version is not None and len(dep.version) > MAX_VERSION_LENGTH:
             raise version_too_long(dep.source)
@@ -186,15 +185,21 @@ def check_storable(manifest: ParsedManifest) -> None:
             dep.unverifiable_reason or "",
         )
         if not all(map(is_storable, stored)):
-            raise ManifestParseError(f"{where}dependency {UNSTORABLE}")
+            raise ManifestParseError(f"{_where(dep.source)}dependency {UNSTORABLE}")
     for warning in manifest.warnings:
         if not is_storable(warning):
             raise ManifestParseError(f"{shorten(warning)}: text {UNSTORABLE}")
 
 
 def version_too_long(source: str | None) -> ManifestParseError:
-    where = f"{shorten(source)}: " if source else ""
-    return ManifestParseError(f"{where}version is longer than {MAX_VERSION_LENGTH} characters")
+    return ManifestParseError(
+        f"{_where(source)}version is longer than {MAX_VERSION_LENGTH} characters"
+    )
+
+
+def _where(source: str | None) -> str:
+    """The start of an error message. Slow for a long source, so only call it for an error."""
+    return f"{shorten(source)}: " if source else ""
 
 
 def dedupe(dependencies: Iterable[ParsedDependency]) -> list[ParsedDependency]:

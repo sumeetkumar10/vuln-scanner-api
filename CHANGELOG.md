@@ -72,6 +72,14 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
 
 - A long run of whitespace in a `requirements.txt` line no longer blocks the API: comment and
   option stripping took quadratic time (denial of service with one small upload).
+- Credentials in uploaded URLs are no longer stored, returned or logged. `https://user:password@host`
+  and `https://TOKEN@host` become `https://***@host`, and query strings become `?***`, in `raw_spec`,
+  `unverifiable_reason`, warnings and error messages. Results don't change.
+  **Scans saved by earlier versions keep the original text:** if you uploaded manifests with credentials
+  in URLs, delete those scans and rotate the credentials. There is no migration.
+- The `Location` header of a new scan is a relative path (`/api/v1/scans/{id}`) and no longer uses the
+  `Host` header of the request. For the same reason, a URL with a trailing slash is now a 404 instead
+  of a redirect.
 - A small upload can no longer block the API for seconds or create a huge report:
   - A manifest with more than 30,000 entries is rejected with 413 while it is being parsed. Entries
     are counted before deduplication (`MAX_MANIFEST_ENTRIES`).

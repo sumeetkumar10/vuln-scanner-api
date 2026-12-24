@@ -14,6 +14,7 @@ npm registry tarball stays pinned, with a warning (see ``npm_resolved``).
 
 from app.core.errors import ManifestParseError
 from app.core.limits import ParseLimits
+from app.core.redact import redact_urls
 from app.core.text import shorten
 from app.core.types import JsonObject
 from app.core.warnings import WarningList
@@ -25,6 +26,9 @@ from app.parsers.npm_workspaces import WorkspaceMatcher
 SUPPORTED_VERSIONS = (2, 3)
 _NODE_MODULES = "node_modules/"
 _NON_REGISTRY_RESOLVED = ("git+", "git:", "github:", "file:")
+_PLAIN_SCHEMES = frozenset(
+    {"git", "git+ssh", "git+https", "git+http", "git+file", "github", "file"}
+)
 _FILE_SOURCE = "non-registry source (file)"
 # (section, is_dev). Peer dependencies are left out: npm may legitimately not install them.
 _DECLARED_SECTIONS = (
@@ -196,7 +200,10 @@ class PackageLockJsonParser:
         version = pinned_version(raw_version, path) if raw_version else None
 
         if resolved.startswith(_NON_REGISTRY_RESOLVED):
-            reason = f"non-registry source ({resolved.split(':', 1)[0]})"
+            scheme = resolved.partition(":")[0]
+            if scheme not in _PLAIN_SCHEMES:  # e.g. "git+user:password@host"
+                scheme = redact_urls(resolved).partition(":")[0]
+            reason = f"non-registry source ({scheme})"
         elif raw_version is None:
             reason = "no version in the lockfile"
         elif version is None:

@@ -9,7 +9,7 @@ check takes linear time in the length of the URL.
 """
 
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from itertools import islice
 from urllib.parse import SplitResult, unquote, urlsplit
 
@@ -28,7 +28,7 @@ _MAX_SHOWN = 80  # characters of a name or version
 class ResolvedChecks:
     def __init__(self) -> None:
         # Dicts used as ordered sets, so a package installed in several places counts once.
-        self._mismatched: dict[tuple[str, str], str] = {}
+        self._mismatched: dict[tuple[str, str], tuple[str, str]] = {}  # what the URL has
         self._other: dict[tuple[str, str], None] = {}
         self._other_hosts: dict[str, None] = {}
 
@@ -42,10 +42,7 @@ class ResolvedChecks:
             _, folder_name, file_name, found_version = found
             found_name = folder_name if folder_name != name else file_name
             if found_name != name or _public(found_version) != _public(version):
-                self._mismatched.setdefault(
-                    (name, version),
-                    f"{_label(name, version)} (URL has {_label(found_name, found_version)})",
-                )
+                self._mismatched.setdefault((name, version), (found_name, found_version))
         if not (
             url
             and url.scheme == "https"
@@ -60,16 +57,17 @@ class ResolvedChecks:
     def warnings(self) -> list[str]:
         warnings: list[str] = []
         if self._mismatched:
+            examples = _examples(map(_mismatch, self._mismatched.items()), len(self._mismatched))
             warnings.append(
                 "the resolved URL is for a different package or version for "
                 f"{_packages(self._mismatched)}, so the installed package may not be the one "
-                f"checked: {_examples(self._mismatched.values())}"
+                f"checked: {examples}"
             )
         if self._other:
             warnings.append(
                 "the resolved URL isn't a standard https npm registry URL for "
                 f"{_packages(self._other)}, checked as the public npm package of the same name "
-                f"and version; hosts: {_examples(self._other_hosts)}"
+                f"and version; hosts: {_examples(self._other_hosts, len(self._other_hosts))}"
             )
         return warnings
 
@@ -129,11 +127,17 @@ def _label(name: str, version: str) -> str:
     return f"{shorten(name, _MAX_SHOWN)}@{shorten(version, _MAX_SHOWN)}"
 
 
+def _mismatch(item: tuple[tuple[str, str], tuple[str, str]]) -> str:
+    package, found = item
+    return f"{_label(*package)} (URL has {_label(*found)})"
+
+
 def _packages(packages: Collection[object]) -> str:
     return "1 package" if len(packages) == 1 else f"{len(packages)} packages"
 
 
-def _examples(items: Collection[str]) -> str:
+def _examples(items: Iterable[str], count: int) -> str:
+    """The first few of ``count`` items. The others are never built, there can be thousands."""
     shown = ", ".join(islice(items, _MAX_EXAMPLES))
-    more = len(items) - _MAX_EXAMPLES
+    more = count - _MAX_EXAMPLES
     return f"{shown} and {more} more" if more > 0 else shown

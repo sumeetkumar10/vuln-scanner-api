@@ -229,6 +229,8 @@ vuln-scanner-api/
 ├── scripts/live_check.py          # weekly self-scan + live-OSV canary (milestone 2)
 ├── scripts/check_uv_pin.py        # Dockerfile uv image == every setup-uv version (CI)
 ├── scripts/check_build_pins.py    # build backend, images, BuildKit, SBOM generator pinned (CI)
+├── scripts/publish_tags.py        # adds the image tags to the signed digest (release)
+├── scripts/check_release_order.py # release.yml: sign and verify, then tags, then release (CI)
 ├── .github/workflows/image-scan.yml  # Trivy image scan, SARIF; PRs/main/weekly (milestone 2)
 ├── .github/workflows/scorecard.yml   # OpenSSF Scorecard (milestone 2)
 ├── .github/workflows/live-osv.yml    # weekly self-scan + canary, real OSV (milestone 2)
@@ -816,7 +818,17 @@ and the OSV User-Agent use it. Versions are MAJOR.MINOR.PATCH, written as normal
 
 **Image tags.** A final release gets `X.Y.Z`, `X.Y`, `X` (not for 0.x) and `latest`; a
 pre-, post- or dev release gets only its exact tag. `check` guarantees the released version
-is the newest in the changelog, so `latest` never moves backwards.
+is the newest in the changelog, so a new release never moves `latest` backwards.
+
+The image is pushed by digest, without a tag. The tags are added only after that digest is signed and
+verified, by `scripts/publish_tags.py` (unit-tested with an in-memory registry):
+- Before writing anything, it looks up all the tags. If `X.Y.Z` exists with another digest, it fails;
+  with the same digest it goes on. If `X.Y`, `X` or `latest` is at a newer version (read from the image's
+  `org.opencontainers.image.version` label), it fails, so a late re-run can't move them back.
+- A tag counts as missing only if the registry says "not found". Any other error stops it.
+- Order: `X.Y.Z`, `X.Y`, `X`, `latest`. Each tag is written for the exact digest
+  (`docker buildx imagetools create`, no rebuild) and checked before the next one. At the end all tags
+  are checked again.
 
 **Release workflow** (`.github/workflows/release.yml`). Top-level `permissions: {}`; each job
 asks for what it needs. Actions are pinned by commit SHA. A concurrency group per ref, never
@@ -824,22 +836,26 @@ cancelled. No caches are restored (setup-uv cache, buildx binary cache and build
 all off), so a release can't pick up a poisoned cache. Values reach scripts through `env:`,
 never as `${{ }}` inside `run:`.
 
-Jobs `verify`, `image` and `release` run only on a tag push; `dry-run` runs only on a manual
-run (`workflow_dispatch`).
+Jobs `verify`, `image`, `tags` and `release` run only on a tag push, each after the one before
+it; `dry-run` runs only on a manual run (`workflow_dispatch`).
 
 | Job | Permissions | Steps |
 |---|---|---|
-| `verify` | `contents: read` | Full-history checkout; the tagged commit must be on `main`; `release_check.py tag`. Outputs version, prerelease flag, image name (`ghcr.io/<owner>/<repo>`, lower-cased) and tags. |
-| `image` | `contents: read`, `packages: write`, `id-token: write` | buildx, `linux/amd64`, no cache; `provenance: mode=max`, SBOM; BuildKit and the SBOM generator pinned by digest ([Build pins](#build-pins)); OCI `version` / `revision` labels. Then `cosign sign --yes <image>@<digest>` (keyless, by digest, which also covers the attached attestations) and a self-check: `cosign verify` with this workflow's exact identity (`…/release.yml@refs/tags/vX.Y.Z`) and the GitHub OIDC issuer, and `imagetools inspect` confirming a non-empty SLSA provenance and SPDX SBOM. |
+| `verify` | `contents: read` | Full-history checkout; the tagged commit must be on `main`; `release_check.py tag`. Outputs version, prerelease flag, and image name (`ghcr.io/<owner>/<repo>`, lower-cased). |
+| `image` | `contents: read`, `packages: write`, `id-token: write` | buildx, `linux/amd64`, no cache; pushed by digest only (`push-by-digest=true`, no tags); `provenance: mode=max`, SBOM; BuildKit and the SBOM generator pinned by digest ([Build pins](#build-pins)); OCI `version` / `revision` labels. Then `cosign sign --yes <image>@<digest>` (keyless, by digest, which also covers the attached attestations) and a self-check: `cosign verify` with this workflow's exact identity (`…/release.yml@refs/tags/vX.Y.Z`) and the GitHub OIDC issuer, and `imagetools inspect` confirming a non-empty SLSA provenance and SPDX SBOM. The verify step sets the job's `digest` output, so there is none unless everything passed. |
+| `tags` | `contents: read`, `packages: write` | `publish_tags.py` adds the tags to that digest and checks them (see "Image tags"). It can't sign: no `id-token`. |
 | `release` | `contents: write` | `gh release create --verify-tag` with the changelog section plus the image reference, digest and the `cosign verify` command; `--prerelease` for pre-releases. |
 | `dry-run` | `contents: read` only | `release_check.py tag v<version> --dry-run`, then the same build with provenance and SBOM generation, not pushed. No registry login, no signing, no release, and no `packages` or `id-token` permission. |
 
 `ci.yml` lints `release.yml` with zizmor (a dev dependency, hash-locked in `uv.lock`;
-offline audits only).
+offline audits only). It also runs `scripts/check_release_order.py` (unit-tested), which fails if a build
+step has tags, if tagging or the GitHub release can run without the jobs before it, if a step can be
+skipped or its failure hidden (`if`, `continue-on-error`), if another step adds a tag, or if a job's
+permissions differ from this table.
 
 **Dry run.** Use it on the release branch before tagging (Actions → Release → Run workflow).
 With the `v*` tag ruleset a tag can't be deleted, so a failed real run would cost the version
-number. It can't test pushing, signing or the release itself; the release candidate does.
+number. It can't test pushing, signing, tagging or the release itself; the release candidate does.
 
 **Release procedure.** Each release is a PR; the tag is pushed after it's merged.
 1. A "Release X.Y.Z" PR: set `[project] version`, `uv lock`, rename `[Unreleased]` to
@@ -848,7 +864,22 @@ number. It can't test pushing, signing or the release itself; the release candid
    `…/releases/tag/vX.Y.Z` for the first release).
 2. Dry run on that branch.
 3. Merge, then tag the merge commit on `main` (`git tag vX.Y.Z && git push origin vX.Y.Z`).
-4. Check the run: image pushed, signature and attestations verified, release created.
+4. Check the run: image pushed, signature and attestations verified, tags added, release created. If a
+   job failed, see below.
+
+**If a release fails.** Until the signature is verified, the version has no tag and `latest` hasn't moved. Use
+"Re-run **failed** jobs", not "Re-run all jobs": it keeps the signed digest. GitHub allows it for 30 days
+after the run. If the fix needs a commit, release a new version; tags are never reused.
+
+| Failed job | What exists | What to do |
+|---|---|---|
+| `verify` | Nothing | Temporary error: re-run failed jobs. Otherwise fix it in a PR and release a new version. |
+| `image` | Maybe an untagged image in GHCR, signed or not. cosign keeps a signature under a tag named `sha256-<digest>`; it isn't a version tag. | Same. A re-run builds a new image with a new digest. The old one can stay, or be deleted by hand under the package's versions. |
+| `tags`, stopped halfway | A signed image with the first tags (`X.Y.Z` first, `latest` last). The other tags are missing or still at the previous release. | Re-run failed jobs: it checks the existing tags and adds the rest. |
+| `tags`, "already exists with another digest" | The tags as they were. The new image has no tag. | Expected after "Re-run all jobs": the existing tag is right if the first attempt signed its digest. If that attempt had stopped halfway, a re-run can't finish it any more; release a new version. If no run of ours signed the tag's digest, find out who pushed it. Never delete or move the tag. |
+| `tags`, "is already at" a newer version | A newer release has moved the tags. | Nothing to finish: leave them. |
+| `tags`, "points to" another digest | A tag changed during the run. | Find out what moved it before re-running. |
+| `release` | The complete signed and tagged image, no GitHub release. | Re-run failed jobs. If it says that the release exists, check that one by hand. |
 
 **v1.0.0: two release PRs**, both after milestone 2 is merged, so the first release has
 passed the full security CI (milestone 2's changes go into the same `[Unreleased]` section).
@@ -1385,3 +1416,15 @@ exceptions; UTF-16 files with a BOM are decoded.
   rules reject.
 - Dependabot also reads `[build-system] requires`, so `uv-build` is ignored there. Otherwise its grouped
   Python update would raise the range and fail the check.
+
+**2026-12-25: milestone 3, tags after signing (F14)**
+- The image was pushed with all its tags, `latest` included, and signed afterwards. It is now pushed by
+  digest; a new `tags` job adds the tags after the signature is verified, and the GitHub release waits
+  for it.
+- Beyond the review: a late "Re-run failed jobs" of an old release could have moved `latest` back to it,
+  so the tags job refuses if a floating tag is at a newer version.
+- The dry run's build has no tags either. It still prints the ones the version would get.
+- Tried against a local registry (distribution 3.1.4) with the workflow's own steps, the pinned BuildKit,
+  cosign 3.1.5 and a throwaway key: a final release, a failed signature, a failed verification, a stop
+  halfway with a re-run, a conflicting version tag, a pre-release and a late re-run. Not covered there:
+  keyless signing and writing to GHCR (1.0.0rc2 tests both), and moving `latest` in GHCR (1.0.0).

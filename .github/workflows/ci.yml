@@ -42,6 +42,8 @@ jobs:
       - run: uv run --no-sync python scripts/check_uv_pin.py
       # Build backend, images, BuildKit and SBOM generator: nothing by tag alone.
       - run: uv run --no-sync python scripts/check_build_pins.py
+      # Releases: tags only after the image is signed and verified, the GitHub release last.
+      - run: uv run --no-sync python scripts/check_release_order.py
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy app tests scripts

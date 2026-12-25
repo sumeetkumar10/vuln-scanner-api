@@ -108,6 +108,9 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   one inside the pinned uv instead of the newest hatchling from PyPI, and BuildKit and the SBOM
   generator are pinned by version and digest. No separate Dockerfile frontend is pulled. CI checks
   these pins.
+- Image tags, `latest` included, are now added only after the image is signed and verified. Before, they
+  moved first, so a failed signature would have left them on an unsigned image. A version tag that exists
+  with another digest is never overwritten, and the GitHub release is created last.
 
 ## [1.0.0rc1] - 2026-12-22
 

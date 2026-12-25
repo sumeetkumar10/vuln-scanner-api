@@ -2,9 +2,11 @@ name: Release
 
 # A v* tag on main publishes ghcr.io/<owner>/vuln-scanner-api, signed keyless with cosign,
 # with BuildKit provenance and an SBOM attached, and creates the GitHub release from
-# CHANGELOG.md. A manual run (workflow_dispatch) is a dry run: one separate job with
-# read-only permissions runs the same checks and build, and nothing is pushed, signed or
-# released.
+# CHANGELOG.md. The image is pushed by digest, without a tag; the tags are added only after
+# that digest is signed and verified (scripts/check_release_order.py, CI). If a job fails, see
+# "If a release fails" in docs/PLAN.md. A manual run (workflow_dispatch) is a dry run: one
+# separate job with read-only permissions runs the same checks and build, and nothing is
+# pushed, signed or released.
 on:
   push:
     tags: ["v*"]
@@ -54,7 +56,6 @@ jobs:
           context: .
           platforms: linux/amd64
           push: false
-          tags: ${{ steps.release.outputs.image-tags }}
           labels: |
             org.opencontainers.image.version=${{ steps.release.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -70,7 +71,6 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       prerelease: ${{ steps.release.outputs.prerelease }}
       image: ${{ steps.release.outputs.image }}
-      image-tags: ${{ steps.release.outputs.image-tags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -100,10 +100,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write  # push to GHCR
+      packages: write  # push to GHCR, by digest only
       id-token: write  # keyless signing (Sigstore Fulcio certificate from the OIDC token)
     outputs:
-      digest: ${{ steps.build.outputs.digest }}
+      # Set by the verify step: no digest leaves this job unless it is signed and verified.
+      digest: ${{ steps.verified.outputs.digest }}
     env:
       IMAGE: ${{ needs.verify.outputs.image }}
     steps:
@@ -126,8 +127,8 @@ jobs:
         with:
           context: .
           platforms: linux/amd64
-          push: true
-          tags: ${{ needs.verify.outputs.image-tags }}
+          # No tags here: they are added by the tags job, after the signature is verified.
+          outputs: type=image,name=${{ needs.verify.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           labels: |
             org.opencontainers.image.version=${{ needs.verify.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -139,6 +140,7 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "$IMAGE@$DIGEST"
       - name: Verify the signature, provenance and SBOM
+        id: verified
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
@@ -151,9 +153,42 @@ jobs:
           docker buildx imagetools inspect "$IMAGE@$DIGEST" \
             --format '{{ json .SBOM.SPDX }}' | jq -e '.packages | length > 0' > /dev/null
           echo "Signed and attested: $IMAGE@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+  # Can write packages but not sign. Nothing is rebuilt: the signed digest gets the tags.
+  tags:
+    needs: [verify, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write  # add tags in GHCR
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          # uv pin: must equal the Dockerfile uv image (scripts/check_uv_pin.py, CI).
+          version: "0.14.0"
+          checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+          require-checksums: true
+          enable-cache: false
+      - run: uv sync --locked --no-dev
+      # After installing, so the login isn't there while packages are being installed.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Add the tags to the signed digest and check them
+        env:
+          IMAGE: ${{ needs.verify.outputs.image }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: uv run --no-sync python scripts/publish_tags.py --image "$IMAGE" --version "$VERSION" --digest "$DIGEST"
 
   release:
-    needs: [verify, image]
+    needs: [verify, image, tags]
     runs-on: ubuntu-latest
     permissions:
       contents: write  # create the release

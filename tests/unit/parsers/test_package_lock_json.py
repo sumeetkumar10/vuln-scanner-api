@@ -131,6 +131,14 @@ def test_lockfile_v1_fixture_rejected(manifest_text: ManifestLoader) -> None:
         parser.parse(manifest_text("package-lock-v1.json"))
 
 
+def test_package_json_sent_as_lockfile_says_how_to_submit_it() -> None:
+    with pytest.raises(ManifestParseError) as exc:
+        parser.parse('{"name": "app", "dependencies": {"lodash": "4.17.20"}}')
+    assert "no 'lockfileVersion'" in exc.value.detail
+    assert "submit it with format=package.json" in exc.value.detail
+    assert "only versions 2 and 3" not in exc.value.detail
+
+
 def test_missing_packages_object() -> None:
     with pytest.raises(ManifestParseError, match="missing the 'packages' object"):
         parser.parse('{"lockfileVersion": 3}')

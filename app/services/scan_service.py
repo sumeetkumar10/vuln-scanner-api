@@ -107,8 +107,10 @@ class ScanService:
         try:
             return await self._complete(scan_id, manifest)
         except asyncio.CancelledError:
-            # The request was cancelled (e.g. client disconnect). Shield the update so a
-            # second cancellation can't interrupt it, then let the cancellation through.
+            # The request task was cancelled. A client disconnect doesn't do that: the scan runs
+            # on. uvicorn does when its graceful shutdown times out, but then the process usually
+            # exits before this update is saved, and the scan stays pending. Shield the update so
+            # a second cancellation can't interrupt it, then let the cancellation through.
             await asyncio.shield(self._mark_failed(scan_id, CANCELLED))
             raise
         except AppError as exc:

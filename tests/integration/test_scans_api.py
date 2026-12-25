@@ -417,6 +417,28 @@ async def test_lockfile_sent_as_package_json_is_422_and_not_saved(
     assert osv_mock.queries == []
 
 
+@pytest.mark.parametrize(
+    ("filename", "form"),
+    [("package-lock.json", {}), ("package.json", {"format": "package-lock.json"})],
+)
+async def test_package_json_sent_as_lockfile_is_422_and_says_how_to_submit_it(
+    api: httpx.AsyncClient,
+    osv_mock: OsvMock,
+    sessions: async_sessionmaker[AsyncSession],
+    filename: str,
+    form: dict[str, str],
+) -> None:
+    content = (MANIFESTS / "package.json").read_bytes()
+
+    resp = await _post(api, content, filename, **form)
+
+    assert resp.status_code == 422, resp.text
+    assert resp.headers["content-type"] == PROBLEM
+    assert "submit it with format=package.json" in resp.json()["detail"]
+    assert await _scan_count(sessions) == 0
+    assert osv_mock.queries == []
+
+
 async def test_no_matching_affected_entry_reports_fix_unknown(
     api: httpx.AsyncClient, osv_mock: OsvMock
 ) -> None:

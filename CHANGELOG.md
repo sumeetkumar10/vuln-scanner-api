@@ -67,6 +67,13 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   range of Git commits or a `limit`, or if its ranges are missing or malformed. Reports of earlier
   scans keep their value.
 - Git and file sources in `package-lock.json` are recognised whatever the case of the URL scheme.
+- Docker Compose now passes the settings in `.env` or the shell to the API. Before, all of them except
+  the database credentials and `API_PORT` were ignored. `DATABASE_URL` is still built from `POSTGRES_*`.
+  Check your `.env`: values that had no effect until now do.
+- A `package.json` sent as `package-lock.json` gets a message that says how to submit it, instead of the
+  advice to regenerate it with a newer npm. It is still a 422.
+- The README now explains what the results mean for packages from a private or custom index: they are checked
+  as the public PyPI or npm package of the same name.
 
 ### Security
 

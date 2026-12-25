@@ -88,7 +88,14 @@ class PackageLockJsonParser:
 
     def parse(self, text: str) -> ParsedManifest:
         data = load_json_object(text, "package-lock.json")
-        lockfile_version = data.get("lockfileVersion")
+        if "lockfileVersion" not in data:
+            raise ManifestParseError(
+                "this has no 'lockfileVersion', so it isn't a package-lock.json that can be "
+                "scanned. If it is a package.json, submit it with format=package.json, or name the "
+                "file package.json and leave out format. If it is an old npm-shrinkwrap.json, "
+                "regenerate it with npm 7 or newer."
+            )
+        lockfile_version = data["lockfileVersion"]
         if lockfile_version not in SUPPORTED_VERSIONS:
             shown = shorten(repr(lockfile_version), 40)
             raise ManifestParseError(

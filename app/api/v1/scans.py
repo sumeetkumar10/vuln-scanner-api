@@ -16,6 +16,7 @@ router = APIRouter(prefix="/scans", tags=["scans"])
 _PROBLEMS = {
     code: {"description": text, "content": {"application/problem+json": {}}}
     for code, text in {
+        400: "The body can't be read as a multipart form",
         413: "Upload, manifest entries or dependencies over the limit, or too many findings (the "
         "scan is then saved as failed, see scan_id)",
         415: "Unknown manifest format",
@@ -75,7 +76,11 @@ async def _read_and_release(request: Request, file: UploadFile, limit: int) -> b
     "/{scan_id}",
     response_model=ScanReport,
     responses={
-        404: {"description": "Unknown scan id", "content": {"application/problem+json": {}}}
+        404: {"description": "Unknown scan id", "content": {"application/problem+json": {}}},
+        422: {
+            "description": "The scan id is not a UUID",
+            "content": {"application/problem+json": {}},
+        },
     },
 )
 async def get_scan(

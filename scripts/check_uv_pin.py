@@ -30,12 +30,11 @@ _DOCKER_UV_RE = re.compile(
     re.MULTILINE,
 )
 _DOCKER_UV_ANY_RE = re.compile(r"^FROM\s+\S*astral-sh/uv\b", re.MULTILINE)
-_SETUP_UV_RE = re.compile(r"^(?P<indent>\s*)(?:-\s+)?uses:\s*astral-sh/setup-uv@")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 @dataclass(frozen=True)
-class SetupUvStep:
+class ActionStep:
     location: str  # "path:line" of the `uses:` line
     inputs: dict[str, str]
 
@@ -64,13 +63,18 @@ def _scalar(raw: str) -> str:
     return value.split(" #", 1)[0].strip()
 
 
-def setup_uv_steps(text: str, path: str) -> list[SetupUvStep]:
+def setup_uv_steps(text: str, path: str) -> list[ActionStep]:
     """Every setup-uv step in a workflow, with its ``with:`` inputs."""
+    return action_steps(text, path, "astral-sh/setup-uv")
+
+
+def action_steps(text: str, path: str, action: str) -> list[ActionStep]:
+    """Every ``uses: <action>@...`` step in a workflow, with its ``with:`` inputs."""
+    uses_re = re.compile(rf"^\s*(?:-\s+)?uses:\s*{re.escape(action)}@")
     lines = text.splitlines()
-    steps: list[SetupUvStep] = []
+    steps: list[ActionStep] = []
     for i, line in enumerate(lines):
-        match = _SETUP_UV_RE.match(line)
-        if not match:
+        if not uses_re.match(line):
             continue
         # Column of the step's keys (`uses`, `with`, ...), after any "- ".
         key_col = line.index("uses:")
@@ -100,7 +104,7 @@ def setup_uv_steps(text: str, path: str) -> list[SetupUvStep]:
                     j += 1
                 continue
             j += 1
-        steps.append(SetupUvStep(location=f"{path}:{i + 1}", inputs=inputs))
+        steps.append(ActionStep(location=f"{path}:{i + 1}", inputs=inputs))
     return steps
 
 
@@ -119,7 +123,7 @@ def check(root: Path) -> list[str]:
             "it. uv is pinned in the Dockerfile and the setup-uv steps instead."
         )
 
-    steps: list[SetupUvStep] = []
+    steps: list[ActionStep] = []
     workflows = root / ".github" / "workflows"
     for wf in sorted([*workflows.glob("*.yml"), *workflows.glob("*.yaml")]):
         steps += setup_uv_steps(wf.read_text(), wf.relative_to(root).as_posix())

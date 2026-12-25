@@ -228,6 +228,7 @@ vuln-scanner-api/
 ├── scripts/release_check.py       # version / changelog / tag checks (milestone 1)
 ├── scripts/live_check.py          # weekly self-scan + live-OSV canary (milestone 2)
 ├── scripts/check_uv_pin.py        # Dockerfile uv image == every setup-uv version (CI)
+├── scripts/check_build_pins.py    # build backend, images, BuildKit, SBOM generator pinned (CI)
 ├── .github/workflows/image-scan.yml  # Trivy image scan, SARIF; PRs/main/weekly (milestone 2)
 ├── .github/workflows/scorecard.yml   # OpenSSF Scorecard (milestone 2)
 ├── .github/workflows/live-osv.yml    # weekly self-scan + canary, real OSV (milestone 2)
@@ -829,7 +830,7 @@ run (`workflow_dispatch`).
 | Job | Permissions | Steps |
 |---|---|---|
 | `verify` | `contents: read` | Full-history checkout; the tagged commit must be on `main`; `release_check.py tag`. Outputs version, prerelease flag, image name (`ghcr.io/<owner>/<repo>`, lower-cased) and tags. |
-| `image` | `contents: read`, `packages: write`, `id-token: write` | buildx, `linux/amd64`, no cache; `provenance: mode=max`, `sbom: true`; OCI `version` / `revision` labels. Then `cosign sign --yes <image>@<digest>` (keyless, by digest, which also covers the attached attestations) and a self-check: `cosign verify` with this workflow's exact identity (`…/release.yml@refs/tags/vX.Y.Z`) and the GitHub OIDC issuer, and `imagetools inspect` confirming a non-empty SLSA provenance and SPDX SBOM. |
+| `image` | `contents: read`, `packages: write`, `id-token: write` | buildx, `linux/amd64`, no cache; `provenance: mode=max`, SBOM; BuildKit and the SBOM generator pinned by digest ([Build pins](#build-pins)); OCI `version` / `revision` labels. Then `cosign sign --yes <image>@<digest>` (keyless, by digest, which also covers the attached attestations) and a self-check: `cosign verify` with this workflow's exact identity (`…/release.yml@refs/tags/vX.Y.Z`) and the GitHub OIDC issuer, and `imagetools inspect` confirming a non-empty SLSA provenance and SPDX SBOM. |
 | `release` | `contents: write` | `gh release create --verify-tag` with the changelog section plus the image reference, digest and the `cosign verify` command; `--prerelease` for pre-releases. |
 | `dry-run` | `contents: read` only | `release_check.py tag v<version> --dry-run`, then the same build with provenance and SBOM generation, not pushed. No registry login, no signing, no release, and no `packages` or `id-token` permission. |
 
@@ -876,8 +877,9 @@ on the job that needs them. Every action pinned by commit SHA with a `# vX.Y.Z` 
 (hadolint, Trivy) are pinned by digest; Dependabot can't update images referenced in
 workflows, so those pins are updated by hand.
 
-**Monthly: check the hadolint and Trivy image pins.** Dependabot doesn't see them, so once
-a month:
+**Monthly: check the hadolint, Trivy, BuildKit and SBOM generator image pins.** Dependabot
+doesn't see them, so once a month:
+- BuildKit and the SBOM generator (`release.yml`): see [Build pins](#build-pins).
 - hadolint (`ci.yml`): newest release of `hadolint/hadolint`; update the tag and the
   `ghcr.io/hadolint/hadolint` index digest.
 - Trivy (`image-scan.yml`): newest release of `aquasecurity/trivy`, and Aqua's security
@@ -951,6 +953,53 @@ the checksum. A wrong checksum fails setup-uv itself, so CI catches a stale one.
   Dependabot relocks with its own bundled uv (0.13.7 on 2026-12-21) and fails with
   `ToolVersionNotSupported` on any mismatch, which would stop its uv updates, security
   updates included. Local development isn't pinned; any recent uv reads `uv.lock`.
+- A new uv series (0.15) also changes the `uv_build` range in `pyproject.toml`; see below.
+
+### Build pins
+
+A release build runs no third-party code that is chosen by name or tag alone.
+`scripts/check_build_pins.py` (CI step in `lint-type-test`, unit-tested in
+`tests/unit/test_check_build_pins.py`) fails on a build backend other than `uv_build` in our uv
+series, an image without a digest in the Dockerfile or `release.yml`, a `# syntax` line without a
+digest, and a setup-buildx or build-push step without its pin. The dry run and the release must use
+the same pins.
+
+| What the release downloads or runs | Pinned by | Updated by |
+|---|---|---|
+| GitHub Actions | commit SHA | Dependabot |
+| Python and uv images (Dockerfile) | tag + index digest | Dependabot; a uv update also needs the manual steps under "uv pin" |
+| Python packages | hashes in `uv.lock` | Dependabot |
+| uv on the runner | version + SHA-256 in each setup-uv step | **by hand**, with the uv image |
+| Build backend `uv_build` | the copy inside the uv binary; range in `pyproject.toml` | **by hand**, with a new uv series (Dependabot ignores it) |
+| Dockerfile frontend | built into BuildKit; no `# syntax` line | with BuildKit |
+| BuildKit `moby/buildkit` | version + index digest in `driver-opts` | **by hand**, monthly |
+| SBOM generator `docker/buildkit-syft-scanner` | version + index digest in `sbom` | **by hand**, monthly |
+| cosign | version and SHA-256 inside the SHA-pinned cosign-installer | Dependabot, with the action |
+| Python on the runner (`uv sync`) | version and SHA-256 inside the uv binary (3.12.16 for uv 0.14.0) | with uv |
+
+Not pinned by us:
+- **The runner image** (`ubuntu-latest`) with its Docker, buildx, `gh`, `jq`, `curl` and `git`. GitHub
+  updates it. buildx isn't downloaded: setup-buildx uses the preinstalled one. Its `version` input
+  isn't set on purpose, because the action then downloads the binary without checking a checksum or
+  signature. If the runner ever had no buildx, the action would download the latest one that way.
+- **Sigstore's trust root**: cosign fetches it at run time and verifies it with the root keys inside the
+  cosign binary (TUF).
+
+QEMU isn't used (only `linux/amd64`, and no setup-qemu step).
+
+**Updating BuildKit and the SBOM generator by hand.**
+1. Pick the newest release of `moby/buildkit` (`vX.Y.Z`) and `docker/buildkit-syft-scanner`
+   (`vX.Y.Z`; the image tag has no `v`) that is at least 7 days old. Read the release notes.
+2. Get the index digest: `docker buildx imagetools inspect moby/buildkit:vX.Y.Z` (the `Digest:` line
+   at the top), and the same for `docker/buildkit-syft-scanner:X.Y.Z`.
+3. Change every occurrence in `release.yml` (the dry run and the release), then run
+   `uv run python scripts/check_build_pins.py`.
+4. Run the release dry run from the branch (Actions → Release → Run workflow) and look for the new
+   digests in the "Pulling BuildKit image(s)" and "generating sbom" lines of the log.
+
+**Moving to a new uv series.** With the uv image and the setup-uv steps, set
+`requires = ["uv_build>=0.Y.0,<0.(Y+1)"]`. The Docker build installs the project with `--offline`, so
+it fails if uv can't use its bundled backend.
 
 ## Change log
 
@@ -1321,3 +1370,18 @@ exceptions; UTF-16 files with a BOM are decoded.
 - Not generated, because it is documented as not covered (F18): a secret in a URL's path, or a URL
   written as an exact version (`a===https://…`).
 - First run of the `long` profile: 290,000 random examples (20 minutes, two processes) found no bug.
+
+**2026-12-24: milestone 3, release build pins (F13)**
+- hatchling is replaced by `uv_build`. It wasn't in `uv.lock`, so each build downloaded the newest one.
+  uv now uses the copy inside its binary.
+- The installed files, version and dependencies are the same as before. What differs: the metadata
+  format version (2.5 → 2.3), the order of its fields, the generator name, and the name of the
+  `.pth` file of the editable install. A wheel, which we don't publish, no longer has a copy of
+  LICENSE: `uv_build` wants `license-files` for that, and then the Docker build would need LICENSE too.
+- The `# syntax` line is removed; the pinned BuildKit builds the file with its own frontend.
+- BuildKit v0.35.2 (2026-12-10) and the SBOM generator 1.13.0 (2026-11-24) are pinned by digest. They
+  are the versions the tags pointed to, so the release doesn't change tools.
+- The rules are in a new script instead of `check_uv_pin.py`, whose tests use repositories that the new
+  rules reject.
+- Dependabot also reads `[build-system] requires`, so `uv-build` is ignored there. Otherwise its grouped
+  Python update would raise the range and fail the check.

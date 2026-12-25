@@ -400,8 +400,9 @@ uv run pytest tests/unit/parsers/test_properties.py --hypothesis-profile=long
 | Self-scan + live-OSV canary | `live-osv.yml`: weekly | any runtime finding in our own dependencies; known PyYAML / Django advisories no longer reported |
 
 Every workflow starts from read-only permissions, every action is pinned by commit SHA, and
-tools that run as containers (hadolint, Trivy) are pinned by digest. Trivy's cosign
-signature is verified before it runs. PR CI never calls OSV; only `live-osv.yml` does.
+tools that run as containers (hadolint, Trivy, BuildKit, the SBOM generator) are pinned by
+digest. Trivy's cosign signature is verified before it runs. PR CI never calls OSV; only
+`live-osv.yml` does.
 
 ## Container hardening
 

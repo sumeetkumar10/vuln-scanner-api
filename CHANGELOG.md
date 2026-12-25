@@ -104,6 +104,10 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   compressed response can no longer fill the memory.
 - A scan that matches many advisories no longer keeps them all in memory. The largest possible one
   (30,000 different advisories) now needs about 140 MB instead of 570 MB. Reports are unchanged.
+- Release builds no longer run third-party code that isn't pinned. The Python build backend is now the
+  one inside the pinned uv instead of the newest hatchling from PyPI, and BuildKit and the SBOM
+  generator are pinned by version and digest. No separate Dockerfile frontend is pulled. CI checks
+  these pins.
 
 ## [1.0.0rc1] - 2026-12-22
 

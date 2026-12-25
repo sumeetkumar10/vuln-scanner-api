@@ -86,6 +86,21 @@ jobs:
             -F file=@big.txt "$base/api/v1/scans")
           test "$status" = 413
           test "$(docker compose exec -T api id -u)" = 10001
+      - name: Settings reach the API through Compose (no OSV call; nothing is pinned)
+        run: |
+          set -euo pipefail
+          # The migrate container gets only the database URL.
+          docker compose config --format json > config.json
+          test "$(jq -c '.services.migrate.environment | keys' config.json)" = '["DATABASE_URL"]'
+          url=http://127.0.0.1:8000/api/v1/scans
+          upload() { curl -s -o /dev/null -w '%{http_code}' -F "file=@$1;filename=requirements.txt" "$url"; }
+          printf 'celery>=5.3\nsix\n' > small.txt
+          { cat small.txt; printf '# %01985d\n' 0; } > medium.txt
+          test "$(wc -c < medium.txt)" -gt 1000
+          test "$(upload medium.txt)" = 201
+          MAX_UPLOAD_BYTES=1000 docker compose up -d --wait --wait-timeout 120
+          test "$(upload medium.txt)" = 413
+          test "$(upload small.txt)" = 201
       - name: Logs on failure
         if: failure()
         run: docker compose logs

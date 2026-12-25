@@ -4,7 +4,7 @@
 x-app: &app
   build: .
   image: vuln-scanner-api:local
-  environment:
+  environment: &database
     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vuln}:${POSTGRES_PASSWORD:-vuln}@db:5432/${POSTGRES_DB:-vuln_scanner}
   read_only: true
   cap_drop: [ALL]
@@ -38,11 +38,40 @@ services:
 
   api:
     <<: *app
+    # Replaces the whole block above, so DATABASE_URL is merged in again. A name without a value is
+    # passed on only if it is set in .env or the shell; otherwise the app uses its own default.
+    environment:
+      <<: *database
+      LOG_LEVEL:
+      OSV_BASE_URL:
+      OSV_CONNECT_TIMEOUT:
+      OSV_READ_TIMEOUT:
+      OSV_WRITE_TIMEOUT:
+      OSV_POOL_TIMEOUT:
+      OSV_TOTAL_TIMEOUT:
+      OSV_MAX_RETRIES:
+      OSV_BACKOFF_BASE:
+      OSV_BACKOFF_MAX:
+      OSV_RETRY_AFTER_MAX:
+      OSV_DETAIL_CONCURRENCY:
+      OSV_BATCH_SIZE:
+      OSV_MAX_PAGES:
+      OSV_MAX_BATCH_BYTES:
+      OSV_MAX_ADVISORY_BYTES:
+      OSV_USER_AGENT:
+      OSV_VULN_URL_TEMPLATE:
+      MAX_UPLOAD_BYTES:
+      MULTIPART_OVERHEAD_BYTES:
+      MAX_DEPENDENCIES_PER_SCAN:
+      MAX_MANIFEST_ENTRIES:
+      MAX_REQUIREMENT_LINE_LENGTH:
+      MAX_WARNINGS_PER_SCAN:
+      MAX_FINDINGS_PER_SCAN:
     depends_on:
       migrate:
         condition: service_completed_successfully
     # Root filesystem is read-only; uploads over 1 MiB are spooled to
-    # /tmp while they are being received.
+    # /tmp while they are being received. Raise the size with MAX_UPLOAD_BYTES.
     tmpfs:
       - /tmp:size=16m,mode=1777
     ports:

@@ -64,8 +64,8 @@ The response is `201 Created`, with a `Location` header pointing to
 `GET /api/v1/scans/{id}`, which returns the same report. Pass `-F format=requirements.txt`
 to override format detection.
 
-Real output from 2026-12-21, trimmed to 2 of 13 packages and 1 of the 3 `requests`
-findings:
+Real output from 2026-12-21, trimmed to 2 of 13 packages, 1 of the 3 `requests` findings and
+1 of the 3 warnings:
 
 ```json
 {
@@ -175,10 +175,12 @@ All errors are `application/problem+json` ([RFC 7807](https://www.rfc-editor.org
 
 | Status | When |
 |---|---|
+| 400 | The body can't be read as a multipart form: it is malformed or has no boundary, has more than 1,000 files or fields, or a form field over 1 MiB |
 | 413 | Request body over the upload limit (2 MiB + 64 KiB for the multipart wrapping), more than 30,000 manifest entries (see [Limits on size](#limits-on-size)), more than 5000 dependencies, or more than 10,000 findings. With too many findings the scan is saved as `failed`, and the body carries `scan_id`. |
 | 415 | Unknown manifest format |
 | 422 | Malformed or undecodable manifest, `package-lock.json` v1, a `package-lock.json` sent as `package.json`, a `requirements.txt` line over 32,768 characters, text or a file name that can't be stored or is too long (see [Limits on text](#limits-on-text)), or an invalid request |
-| 404 | Unknown scan id |
+| 404 | Unknown scan id or path. A path with a trailing slash is unknown too. |
+| 405 | Method not supported by the path; the `Allow` header lists the ones that are |
 | 502 | OSV unreachable or too slow, or its list of matching advisories can't be read. The scan is saved as `failed`, and the body carries `scan_id`. |
 | 503 | The temporary storage for uploads is full. Nothing was saved; try again after `Retry-After` seconds. |
 | 500 | Unexpected error. If the scan was already saved, it is `failed` and the body carries `scan_id`. The details are only in the server log. |
@@ -379,12 +381,14 @@ uv run pytest tests/unit/parsers/test_properties.py --hypothesis-profile=long
   alias merging, body limits, and POST/GET byte equality.
 - **Migrations are tested** with an upgrade → downgrade → upgrade round trip plus
   `alembic check`.
-- **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push and pull
-  request: ruff, mypy (strict), the full test suite with coverage against the Compose
+- **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every pull request and
+  every push to `main`: ruff, mypy (strict), the full test suite with coverage against the Compose
   Postgres service (the same pinned image as local runs), and a Docker Compose smoke test
-  of the built image (health check, a scan, a chunked over-limit upload, non-root user).
+  of the built image (health check, a scan, a chunked over-limit upload, non-root user, a
+  setting passed through Compose).
 - **Dependabot** proposes weekly updates for the Python dependencies, the Docker base images
-  and the GitHub Actions, each at least 7 days after its release (cooldown).
+  and the GitHub Actions, at least 7 days after each release (cooldown). Security updates don't
+  wait.
 
 ### Security checks in CI
 
@@ -416,14 +420,17 @@ digest. Trivy's cosign signature is verified before it runs. PR CI never calls O
 
 ## Releases
 
-Starting with v1.0.0, every `v*` tag on `main` publishes a container image to the GitHub
+Every `v*` tag on `main` publishes a container image to the GitHub
 Container Registry and creates a [GitHub release](https://github.com/sumeetkumar10/vuln-scanner-api/releases)
 with the notes from [CHANGELOG.md](CHANGELOG.md). The release workflow is
 [.github/workflows/release.yml](.github/workflows/release.yml).
 
 ```bash
-docker pull ghcr.io/sumeetkumar10/vuln-scanner-api:1.0.0
+docker pull ghcr.io/sumeetkumar10/vuln-scanner-api:<version>
 ```
+
+Replace `<version>` with one from the
+[releases page](https://github.com/sumeetkumar10/vuln-scanner-api/releases), without the leading `v`.
 
 Each image is signed keyless with [cosign](https://docs.sigstore.dev/) (the signing identity
 is the release workflow itself), and carries a BuildKit SLSA provenance attestation and an
@@ -464,9 +471,16 @@ disagree with it, and the release workflow refuses a tag that isn't `v` + that v
   a warning.
 - **PyPI local versions are checked as their public version.** `torch==2.6.0+cu118` is looked
   up as `2.6.0`, so a vendor build that already contains a fix may still show the finding.
-- **Packages from other npm sources are checked as the public package.** A private registry, mirror
-  or tarball URL in `package-lock.json` can serve different code under the same name and version.
-  The scanner doesn't download it; it only warns.
+- **Packages from a private or custom index are checked as the public package.** OSV is asked about
+  the name and version as if they came from PyPI or the npm registry. The scanner never contacts the
+  index. This means:
+  - A private package with the same name as a public one can get findings that aren't its own.
+  - A private package that OSV doesn't know has 0 findings. That means "not known", not "safe".
+  - For a plain mirror of PyPI or npm the results are correct.
+  - The names and versions of private packages are sent to OSV.dev.
+  - Only `package-lock.json` gives a warning, when a `resolved` URL points to another source.
+    `--index-url`, `--extra-index-url` and `--find-links` in `requirements.txt` give none, and a
+    `package.json` doesn't say which registry is used.
 - **No authentication or rate limiting.** Don't expose the API publicly as is.
 - **OSV data** is licensed per source database. See the
   [OSV data sources](https://google.github.io/osv.dev/data/).
@@ -484,7 +498,14 @@ disagree with it, and the release workflow refuses a tag that isn't `v` + that v
 
 All settings are environment variables, read by
 [app/core/config.py](app/core/config.py) (pydantic-settings). See
-[.env.example](.env.example). The main ones:
+[.env.example](.env.example).
+
+With Docker Compose, put them in `.env` or the shell, and run `docker compose up -d` again after a
+change. A setting that isn't set keeps the default below. An empty value (`MAX_UPLOAD_BYTES=`) isn't
+the same: it can stop the app from starting. `DATABASE_URL` is the exception: Compose builds it from
+`POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB`.
+
+The main ones:
 
 | Variable | Default |
 |---|---|
@@ -493,7 +514,7 @@ All settings are environment variables, read by
 | `OSV_TOTAL_TIMEOUT` | `60` seconds per scan's OSV calls |
 | `OSV_MAX_BATCH_BYTES` | `8388608` (8 MiB) per list of matches; over it the scan fails |
 | `OSV_MAX_ADVISORY_BYTES` | `2097152` (2 MiB) per advisory; over it the finding is `unknown` |
-| `MAX_UPLOAD_BYTES` | `2097152` (2 MiB) |
+| `MAX_UPLOAD_BYTES` | `2097152` (2 MiB). For a much larger value in Compose, also raise the `/tmp` size (`tmpfs`, 16 MiB) in `docker-compose.yml`, or large uploads get a 503 |
 | `MAX_DEPENDENCIES_PER_SCAN` | `5000`, after deduplication |
 | `MAX_MANIFEST_ENTRIES` | `30000`, before deduplication |
 | `MAX_REQUIREMENT_LINE_LENGTH` | `32768` characters |

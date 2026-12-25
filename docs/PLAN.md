@@ -46,9 +46,9 @@ A milestone's detailed design is added to this file in that milestone's PR.
 
 | # | Milestone | Scope | Status |
 |---|---|---|---|
-| 1 | v1.0.0 release | `CHANGELOG.md` (Keep a Changelog); a single version source (`pyproject.toml`) with a check that the tag matches it; a `v*` tag workflow that builds and pushes the image to GHCR with provenance and SBOM, signs it keyless with cosign, and creates a GitHub release from the changelog; least-privilege permissions per job | In review (release tooling); releases after milestone 2 |
-| 2 | Security CI | ruff `S` rules, hadolint, Trivy image scan (SARIF upload; fails only on fixable HIGH/CRITICAL), coverage gate just below current coverage, OpenSSF Scorecard (weekly + README badge), every action pinned by SHA, default `permissions: contents: read`, PR concurrency with cancel-in-progress. A separate weekly workflow scans our own dependencies (`uv export` → scan) and runs a live-OSV canary (known PyYAML and Django findings); PR CI stays network-free | In review |
-| 3 | Review round | Code and security review in a fresh session; `docs/THREAT_MODEL.md`; `SECURITY.md` pointing to GitHub private vulnerability reporting; each fix as its own PR (with a test, per the bug-fix rule); Hypothesis property tests for the parsers against hostile manifests | Planned |
+| 1 | v1.0.0 release | `CHANGELOG.md` (Keep a Changelog); a single version source (`pyproject.toml`) with a check that the tag matches it; a `v*` tag workflow that builds and pushes the image to GHCR with provenance and SBOM, signs it keyless with cosign, and creates a GitHub release from the changelog; least-privilege permissions per job | Merged (PR #13). 1.0.0rc1 was released on 2026-12-22; 1.0.0rc2 and 1.0.0 follow after milestone 3 |
+| 2 | Security CI | ruff `S` rules, hadolint, Trivy image scan (SARIF upload; fails only on fixable HIGH/CRITICAL), coverage gate just below current coverage, OpenSSF Scorecard (weekly + README badge), every action pinned by SHA, default `permissions: contents: read`, PR concurrency with cancel-in-progress. A separate weekly workflow scans our own dependencies (`uv export` → scan) and runs a live-OSV canary (known PyYAML and Django findings); PR CI stays network-free | Merged (PR #14; uv pin PR #16) |
+| 3 | Review round | Code and security review in a fresh session; `docs/THREAT_MODEL.md`; `SECURITY.md` pointing to GitHub private vulnerability reporting; each fix as its own PR (with a test, per the bug-fix rule); Hypothesis property tests for the parsers against hostile manifests | In progress. Merged: the fixes and the property tests (PRs #18–#35 and #37). Before 1.0.0rc2: F20 (accuracy of docs and config), reliable limits for two timing tests, `THREAT_MODEL.md` and `SECURITY.md`. After 1.0.0: F12 (scans left `pending`) and F19 (self-scan passes on an empty report) |
 | 4 | Engine + CLI + Action | (a) Extract the scan engine from the API as a pure refactor: no behaviour change, existing tests pass unchanged. (b) Then a Typer CLI and a GitHub Action with `--fail-on <severity>` and SARIF output | Planned |
 | 5 | Range-verified `recommended_version` | Recommend a version only after checking it against every affected range of every finding for the package, not only the fixed events | Planned |
 | 6 | More lockfiles | `uv.lock` and `poetry.lock` parsers | Planned |
@@ -133,8 +133,17 @@ Any failure after tx A marks the scan `failed` in a new transaction
 - Too many findings or matches → `TooManyFindingsError` → 413; the error column holds its detail.
 - Any other exception → 500 `ScanFailedError`; error "internal error" (the traceback is only
   logged, with error types but no messages).
-- Cancellation (`asyncio.CancelledError`, e.g. client disconnect) → error "cancelled", written
+- Cancellation of the request task (`asyncio.CancelledError`) → error "cancelled", written
   under `asyncio.shield` so a second cancellation can't interrupt it; then re-raised.
+
+What that means in practice (F12, to be fixed after 1.0.0):
+- **The client disconnects:** nothing is cancelled. The scan runs on and is saved as `completed`
+  (or `failed`), but the client never got its id.
+- **The server stops:** uvicorn waits up to 20 s for running requests
+  (`--timeout-graceful-shutdown`), and a scan that finishes in that time is saved as usual. Then
+  uvicorn cancels the rest, but the process exits before "cancelled" is saved. Such a scan
+  stays `pending` with no error, and so does any scan when the process is killed. A `pending` report has
+  no summary, so it can't be read as clean.
 
 Error responses for a failed scan carry `scan_id`, so the client can GET it.
 
@@ -368,8 +377,15 @@ class ManifestParser(Protocol):
       shape, or malformed. Shows hosts only.
     - An entry can count in both. A missing `resolved` gives no warning. Credentials, query strings
       and full URLs are never shown.
-  - **lockfileVersion 1 is rejected with 422** ("regenerate with npm 7 or newer").
+  - **lockfileVersion 1 is rejected with 422** ("regenerate with npm 7 or newer"). Without a
+    `lockfileVersion` it is a 422 too, but the message says how to submit a package.json.
 - npm names stay exactly as written (OSV is case-sensitive for npm).
+- **Private or custom indexes:** the index a package comes from is never used. Name and version are
+  looked up as the public PyPI or npm package, so a private package can get another package's findings,
+  or 0 findings because OSV doesn't know it. Its name and version are sent to OSV. Only the `resolved`
+  URLs in package-lock.json give a warning; `--index-url`, `--extra-index-url` and `--find-links` are on
+  the `HARMLESS` list, and a package.json doesn't name a registry. The README explains this under
+  Limitations.
 
 ## OSV client (built in step 3)
 
@@ -387,16 +403,16 @@ class ManifestParser(Protocol):
     `OSV_MAX_PAGES` bounds).
   - Guards: the result count must match the query count; a repeated token is an error; so is
     still paginating after `OSV_MAX_PAGES` (50) rounds.
-- **Local versions:** `OsvService` asks OSV about `2.6.0` when `2.6.0+cu118` is installed
-  (PyPI only, and only if the version is valid PEP 440). `2.6.0+cu118` sorts above `2.6.0`, so
-  OSV would leave out advisories with `last_affected: 2.6.0`. The report, the database and the
-  fix comparison keep the version as written.
   - Each item must be `{}` (no vulnerabilities), have a valid `vulns` (unknown keys are ignored if
     it isn't empty, and an error if it is), or
     have only a non-empty `next_page_token` (nothing on this page, so the next one is read). Anything
     else, such as `{"error": …}`, is a 502.
   - An advisory ID that is empty, over 255 characters (`MAX_ADVISORY_ID_LENGTH`, so that it fits the
     indexes), or has a NUL or lone surrogate is a 502.
+- **Local versions:** `OsvService` asks OSV about `2.6.0` when `2.6.0+cu118` is installed
+  (PyPI only, and only if the version is valid PEP 440). `2.6.0+cu118` sorts above `2.6.0`, so
+  OSV would leave out advisories with `last_affected: 2.6.0`. The report, the database and the
+  fix comparison keep the version as written.
 - **`get_vuln(id)`** returns the raw record, or `None` on 404. It raises `UnreadableResponseError`, a
   kind of `UpstreamUnavailableError`, if the record can't be read.
 - **`get_vulns(ids)`** has at most `OSV_DETAIL_CONCURRENCY` (10) requests in flight. It returns
@@ -659,10 +675,12 @@ ScanReport { id, status, error, filename, format, ecosystem, created_at, complet
 
 | Status | When |
 |---|---|
+| 400 | the body can't be read as a multipart form: malformed, no boundary, more than 1,000 files or fields, or a form field over 1 MiB (Starlette's limits) |
 | 413 | request body over `MAX_UPLOAD_BYTES` + `MULTIPART_OVERHEAD_BYTES` (64 KiB): by `Content-Length` before the body is read, or for chunked uploads as soon as the bytes received pass it; an uploaded file over `MAX_UPLOAD_BYTES`; more than `MAX_MANIFEST_ENTRIES` (30,000) entries before dedupe; more than `MAX_DEPENDENCIES_PER_SCAN` (5000) dependencies after dedupe; or more than `MAX_FINDINGS_PER_SCAN` (10,000) findings or 3 times as many matches, in which case the scan is `failed` and the body carries `scan_id` |
 | 415 | unknown format, or a `format` the registry doesn't know |
 | 422 | malformed content, a requirements.txt line over `MAX_REQUIREMENT_LINE_LENGTH` (32,768 characters), an undecodable file, package-lock v1, a package-lock.json sent as package.json, text that can't be stored or is too long, a bad upload file name, or an invalid request (no file, scan id not a UUID) |
-| 404 | unknown scan id (or unknown route) |
+| 404 | unknown scan id, or unknown route, which includes a trailing slash |
+| 405 | wrong method; with an `Allow` header |
 | 500 | unexpected error; if the scan was already saved it is `failed` and the body carries `scan_id`; the details are only logged |
 | 503 | temporary storage is full (ENOSPC or EDQUOT) while an upload is being received; nothing is saved; `Retry-After: 5` |
 | 502 | OSV unavailable, a batch response that can't be read or is too large, or the overall deadline passed; the scan is `failed`; body carries `scan_id` |
@@ -789,7 +807,11 @@ raw input value.
   small OSV-shaped records written inline in tests.
 - CI `docker-smoke` (step 7): `docker compose up --build --wait`, then `/healthz`, a scan of
   an unverifiable-only manifest (no OSV call), a chunked over-limit upload → 413, and the
-  container user is 10001.
+  container user is 10001. Then the api is restarted with `MAX_UPLOAD_BYTES=1000`: a file of about
+  2,000 bytes that was a 201 before is now a 413, and a small one still a 201 (nothing in them is pinned).
+- `tests/unit/test_compose_settings.py`: `.env.example` lists every app setting with the app's default
+  (except `APP_NAME` and `DB_ECHO`), Compose passes each one to the api, and migrate gets only
+  `DATABASE_URL`.
 - Manual: `docker compose up`, then
   `curl -F file=@tests/fixtures/manifests/requirements.txt localhost:8000/api/v1/scans`, then
   GET the returned id. This one calls the real OSV.
@@ -881,18 +903,21 @@ after the run. If the fix needs a commit, release a new version; tags are never 
 | `tags`, "points to" another digest | A tag changed during the run. | Find out what moved it before re-running. |
 | `release` | The complete signed and tagged image, no GitHub release. | Re-run failed jobs. If it says that the release exists, check that one by hand. |
 
-**v1.0.0: two release PRs**, both after milestone 2 is merged, so the first release has
-passed the full security CI (milestone 2's changes go into the same `[Unreleased]` section).
-1. **Release 1.0.0rc1.** Version `1.0.0rc1`; `[Unreleased]` becomes `[1.0.0rc1] - <date>`.
+**v1.0.0: three release PRs.** The first came after milestone 2, so that every release has passed the
+full security CI. The other two come after milestone 3.
+1. **Release 1.0.0rc1** (released 2026-12-22). Version `1.0.0rc1`; `[Unreleased]` becomes `[1.0.0rc1] - <date>`.
    Tag `v1.0.0rc1`. This tests the full publish path: GHCR push (only the `1.0.0rc1` tag;
    `latest` doesn't move), keyless signing, the workflow's own `cosign verify` and
    attestation checks, and a GitHub release marked as a pre-release. Then make the GHCR
    package public and verify the image from outside CI with the README commands.
-2. **Release 1.0.0.** Version `1.0.0`; a `[1.0.0] - <date>` section above `[1.0.0rc1]`
+2. **Release 1.0.0rc2**, after the fixes of milestone 3. They changed how the image is built, signed
+   and tagged (F13, F14), which the dry run can't test. Version `1.0.0rc2`, a section of its own above
+   `[1.0.0rc1]`, tag `v1.0.0rc2`, and the same checks as for rc1.
+3. **Release 1.0.0.** Version `1.0.0`; a `[1.0.0] - <date>` section above the candidates'
    listing everything since the last final release (all of v1) plus anything fixed after the
-   candidate; `[1.0.0rc1]` stays as released. Tag `v1.0.0`: tags `1.0.0`, `1.0`, `1`,
+   last candidate; the candidates' sections stay as released. Tag `v1.0.0`: tags `1.0.0`, `1.0`, `1`,
    `latest`.
-If the candidate run fails, fix it in a PR and release `1.0.0rc2`; tags are never reused.
+If a candidate's run fails, see "If a release fails" above; a fix needs a new candidate (`1.0.0rc3`).
 
 ## Security CI (milestone 2)
 
@@ -930,8 +955,8 @@ doesn't see them, so once a month:
   aren't added because they'd rename the required checks.
 - hadolint `ghcr.io/hadolint/hadolint:v2.17.0@sha256:fcfb13bc…`, `.hadolint.yaml` with
   `failure-threshold: style` (any finding fails).
-- Coverage: `[tool.coverage]` in `pyproject.toml` with `branch = true`, `fail_under = 96`
-  (current: 97.3%). Only CI passes `--cov`, so local runs without Postgres don't trip it.
+- Coverage: `[tool.coverage]` in `pyproject.toml` with `branch = true`, `fail_under = 96`.
+  Only CI passes `--cov`, so local runs without Postgres don't trip it.
 
 **`image-scan.yml` (informational, not a required check).** PRs, main, weekly, manual.
 Builds the image, saves it as a tarball, and scans the tarball (Trivy never gets the
@@ -1428,3 +1453,15 @@ exceptions; UTF-16 files with a BOM are decoded.
   cosign 3.1.5 and a throwaway key: a final release, a failed signature, a failed verification, a stop
   halfway with a re-run, a conflicting version tag, a pre-release and a late re-run. Not covered there:
   keyless signing and writing to GHCR (1.0.0rc2 tests both), and moving `latest` in GHCR (1.0.0).
+
+**2026-12-25: milestone 3, docs and config accuracy (F20)**
+- Compose passes the settings by name only, without repeating the defaults, so that they can't drift and
+  `OSV_USER_AGENT` keeps its computed default. A setting in the shell reaches the container too.
+- An `environment` block on the api replaces the shared one completely, so `DATABASE_URL` is merged in
+  again. It is still built from `POSTGRES_*`, because the one in `.env.example` points to `localhost`.
+- The `/tmp` size stays 16 MiB. A much larger `MAX_UPLOAD_BYTES` needs a larger one, or uploads get a 503;
+  `.env.example` and the README say so.
+- `APP_NAME` and `DB_ECHO` aren't in `.env.example`: a label, and a debug switch.
+- What happens to a scan when the client disconnects or the server stops was checked with a real uvicorn,
+  PostgreSQL and a slow fake OSV. Only the description changed; the behaviour (F12) is fixed after 1.0.0.
+- `/docs` now lists 400 for POST, and the 422 of GET as problem+json. The responses didn't change.

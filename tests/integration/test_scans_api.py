@@ -259,9 +259,9 @@ async def test_stale_cache_entry_is_refetched(
             for ref in osv_mock.results[("PyPI", "requests", "2.31.0")]
             if ref["id"] != old["id"]
         ],
-        (old["id"], "2099-01-01T00:00:00Z"),
+        (old["id"], "2026-11-01T00:00:00Z"),
     )
-    newer = {**old, "modified": "2099-01-01T00:00:00Z"}
+    newer = {**old, "modified": "2026-11-01T00:00:00Z"}
     osv_mock.records[old["id"]] = newer
 
     assert (await _post_manifest(api, "requirements.txt")).status_code == 201
@@ -269,7 +269,7 @@ async def test_stale_cache_entry_is_refetched(
     async with sessions() as session:
         row = await session.get(OsvVulnerability, old["id"])
         assert row is not None
-        assert row.data["modified"] == "2099-01-01T00:00:00Z"
+        assert row.data["modified"] == "2026-11-01T00:00:00Z"
 
 
 # ------------------------------------------------------------------ OSV edge cases

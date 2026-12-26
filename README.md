@@ -238,7 +238,8 @@ anything is stored, returned or logged:
 - If it isn't clear where the user part ends, more is hidden, up to the whole rest of the text.
 - **Not covered:** a secret in the path of a URL (`https://host/TOKEN/a.whl`) or in place of a commit
   reference in a git URL (`git+https://host/a.git#TOKEN`), a token without a password after a single
-  slash (`/TOKEN@host`, which looks like a path), and a URL written as a package name or as an exact
+  slash (`/TOKEN@host`, which looks like a path) or directly after a name and `@`
+  (`pkg@//TOKEN@host`, to be fixed after 1.0.0), and a URL written as a package name or as an exact
   version (`a===https://...`), because names and versions are reported and sent to OSV as they are.
 
 **Scans saved by versions before 1.0.0rc2 keep the original text, including any credentials.** There is
@@ -451,6 +452,12 @@ docker buildx imagetools inspect "$IMAGE" --format '{{ json .SBOM.SPDX }}'
 
 The version lives only in `pyproject.toml`; CI fails if `CHANGELOG.md` or `uv.lock`
 disagree with it, and the release workflow refuses a tag that isn't `v` + that version.
+
+## Security
+
+- [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md): what the project protects, what proves it, and which
+  risks are still open.
+- [SECURITY.md](SECURITY.md): how to report a vulnerability privately.
 
 ## Limitations
 

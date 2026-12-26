@@ -71,8 +71,12 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   replaced. No migration is needed.
 - An advisory with an invalid `withdrawn` value, such as `"false"`, is no longer left out of the report.
   Only a timestamp with a timezone counts as withdrawn. Otherwise the finding is kept, with a warning.
+  A `withdrawn` date in the future doesn't count either, and such an advisory isn't cached.
+- An advisory with several CVSS vectors of the same version is scored with the highest one. Before, the
+  first one counted, so a critical advisory could be reported as low.
 - `fix_available` is `false` ("no fix") only if every version range of the advisory proves it. It is now
-  `null` (unknown) if there is no newer fixed version and the advisory has a last affected version, a
+  `null` (unknown) if there is no newer fixed version and the advisory has a last affected version
+  (`last_affected`, or `last_known_affected_version_range` in GitHub advisories), a
   range of Git commits or a `limit`, or if its ranges are missing or malformed. Reports of earlier
   scans keep their value.
 - Git and file sources in `package-lock.json` are recognised whatever the case of the URL scheme.

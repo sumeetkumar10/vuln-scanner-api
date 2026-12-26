@@ -152,6 +152,7 @@ def test_what_is_kept() -> None:
                 "package": {"name": name, "ecosystem": "PyPI"},
                 "ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": "2"}]}],
                 "severity": [{"type": "CVSS_V3", "score": "x"}],
+                "database_specific": {},
             }
             for name in ("Some_Pkg", "b")
         ],

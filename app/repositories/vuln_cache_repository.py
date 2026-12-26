@@ -37,7 +37,7 @@ class VulnCacheRepository:
         self, session: AsyncSession, *, refused: int = 0, now: datetime | None = None
     ) -> None:
         """``refused``: how many records were already refused earlier in the same scan.
-        ``now``: the time of the scan; a ``modified`` after it is in the future.
+        ``now``: the time of the scan; a ``modified`` or ``withdrawn`` after it is in the future.
         """
         self._session = session
         self._now = now or datetime.now(UTC)
@@ -64,7 +64,7 @@ class VulnCacheRepository:
         """Insert or refresh records; return how many the database accepted.
 
         A record without an ``id``, with a missing, invalid or future ``modified``, or with an
-        invalid ``withdrawn`` timestamp, is not cached (logged). The caller still uses it for the
+        invalid or future ``withdrawn``, is not cached (logged). The caller still uses it for the
         scan, so nothing is dropped from a report.
 
         A record that the database refuses is skipped: its chunk is undone and written again in
@@ -77,7 +77,7 @@ class VulnCacheRepository:
         # One row per id: ON CONFLICT can't touch the same row twice in one statement.
         rows: dict[str, _Row] = {}
         for record in records:
-            row = _row(record)
+            row = _row(record, self._now)
             if row is None:
                 continue
             if row.modified > self._now:
@@ -161,7 +161,7 @@ class _Row:
     data: JsonObject
 
 
-def _row(record: JsonObject) -> _Row | None:
+def _row(record: JsonObject, now: datetime | None = None) -> _Row | None:
     vuln_id = record.get("id")
     if not isinstance(vuln_id, str) or not vuln_id:
         logger.warning("OSV record without an id not cached")
@@ -170,7 +170,7 @@ def _row(record: JsonObject) -> _Row | None:
     if modified is None:
         logger.warning("OSV record %s not cached: missing or invalid 'modified'", vuln_id)
         return None
-    withdrawn = read_withdrawn(record)
+    withdrawn = read_withdrawn(record, now)
     if withdrawn.invalid:
         logger.warning("OSV record %s not cached: invalid 'withdrawn'", vuln_id)
         return None

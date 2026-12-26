@@ -457,7 +457,8 @@ class ManifestParser(Protocol):
 
   Vectors are scored with `cvss.CVSS4` / `CVSS3` / `CVSS2`; the score is kept to one decimal.
   The v2 rating comes from the NVD score bands (<4.0 low, <7.0 medium, else high); v3/v4 0.0 is
-  `none`. A vector that won't parse is logged (ID and type only) and the next one is tried.
+  `none`. Of several vectors of the same type, the highest score wins, whatever their order. A vector that
+  won't parse is logged (ID and type only) and doesn't stop the others.
   GHSA labels: LOW, MODERATE/MEDIUM, HIGH, CRITICAL; an unknown label gives UNKNOWN.
 - **Malformed records:** a field with the wrong shape is treated as missing and logged. It
   never raises, so one bad advisory can't fail a scan; the finding is still reported.
@@ -479,9 +480,11 @@ class ManifestParser(Protocol):
     - `false`: proven. No fixed version is above the installed one (or none is listed), and every
       range of every matching `affected[]` entry is a readable `ECOSYSTEM` or `SEMVER` range: it has
       events, each with exactly one key, `introduced` (at least once) or `fixed`, and a version that
-      can be parsed.
+      can be parsed. No entry has a `database_specific.last_known_affected_version_range`.
     - `null`: unknown, in every other case. There is no newer fixed version, and:
       - there is a `last_affected` (e.g. lodash.trim) or `limit`: later versions may be safe;
+      - an entry has GHSA's `last_known_affected_version_range`, with any value and also next to an older
+        `fixed`, for the same reason;
       - there is a `GIT` range, also next to a readable range, because its fix can't be compared;
       - ranges or events are missing, empty or malformed, or there is only a `versions` list;
       - the installed version or a fixed version can't be parsed;
@@ -494,12 +497,14 @@ class ManifestParser(Protocol):
   severity still falls back to the top-level fields, but `extract()` returns
   `fix_available` null (no proof of "no fix") with a warning that goes into the scan
   warnings.
-- **Withdrawn advisories** (`withdrawn` is a valid timestamp with a timezone) are skipped. They stay in the
+- **Withdrawn advisories** (`withdrawn` is a valid timestamp with a timezone, not after the scan's "now",
+  the same value as for `modified`) are skipped. They stay in the
   cache but are never reported; the scan gets one warning listing their IDs
-  (`ignored withdrawn advisories: …`). With any other value except null, such as `"false"`, `""` or a
-  number, the finding is kept, the record isn't cached, and the scan gets a warning
+  (`ignored withdrawn advisories: …`). With any other value except null, such as `"false"`, `""`, a
+  number or a future date, the finding is kept, the record isn't cached, and the scan gets a warning
   (`advisories with an invalid withdrawn date, reported as not withdrawn: …`).
-  `core/advisory.py: read_withdrawn()` is the only check, used for the report and for the cache.
+  `core/advisory.py: read_withdrawn()` is the only check, used for the report and for the cache. It
+  also applies to rows that are already cached.
 - **Details unavailable:** when an ID from querybatch returns 404 or an unreadable record, it is kept as a finding with
   severity UNKNOWN, summary "details unavailable", `severity_source="unavailable"`, no
   fixed versions, `recommended_fix` null and `fix_available` null (unknown;
@@ -533,7 +538,8 @@ class ManifestParser(Protocol):
   last line is `N more warnings not shown`.
 - **Memory:** a full record is only kept until its chunk of 250 is cached. `report_record()` then keeps
   `id`, `aliases`, `withdrawn`, `severity`, the shortened summary, `database_specific.severity`, and of
-  the `affected[]` entries that match the scan's packages the package, `ranges` and `severity`. It is
+  the `affected[]` entries that match the scan's packages the package, `ranges`, `severity` and
+  `database_specific.last_known_affected_version_range`. It is
   the only definition of these fields. A test runs all report code on objects that fail when a
   removed field is read.
 - **Reproducibility:** severity and fixes are copied onto each finding, so a past report stays
@@ -626,7 +632,7 @@ short cache transactions.
   excluded.modified >= osv_vulnerabilities.modified`, so a record is never replaced by an older
   one, unless the stored record has a different id than its key or a `modified` in the future. Duplicate ids in one batch keep the
   newest. A record without an id, or with a missing, invalid, timezone-less or future `modified` (or an
-  invalid `withdrawn`), is not cached and is logged;
+  invalid or future `withdrawn`), is not cached and is logged;
   the scan still uses it. Statements are chunked at 1000 rows/ids. Rows are sorted by id before
   chunking, so concurrent transactions lock them in the same order and can't deadlock.
   Each chunk has its own savepoint. If the database refuses a value in it (SQLSTATE class 22, 23 or
@@ -1490,3 +1496,15 @@ exceptions; UTF-16 files with a BOM are decoded.
 - Found while checking the claims, and only documented: `OSV_BASE_URL` accepts `http://` without a
   warning, and in Compose the API's database role is a superuser.
 - `pkg@//TOKEN@host` is documented as not covered now and fixed after 1.0.0.
+
+**2026-12-26: milestone 3, future `withdrawn`, several CVSS vectors, last known affected versions**
+- Three findings of the review before 1.0.0rc2. Each reported something the advisory doesn't say.
+- `withdrawn` after the scan's "now" hid a live advisory. It is now invalid: the finding is kept with the
+  existing warning, and the record isn't cached. If the clock is behind, an advisory withdrawn a
+  moment ago is reported until the clock catches up.
+- A cached row with such a date is used as it is, not fetched again. It is replaced when OSV lists a
+  newer `modified`.
+- Of several vectors of one CVSS type only the first readable one counted. Now the highest does. V4 still
+  goes before V3 and V2, also when its score is lower.
+- An entry with `last_known_affected_version_range` never proves "no fix". That includes one with an older
+  fix and a range that was opened again. The value isn't read, so a malformed one counts too.

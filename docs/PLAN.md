@@ -48,7 +48,7 @@ A milestone's detailed design is added to this file in that milestone's PR.
 |---|---|---|---|
 | 1 | v1.0.0 release | `CHANGELOG.md` (Keep a Changelog); a single version source (`pyproject.toml`) with a check that the tag matches it; a `v*` tag workflow that builds and pushes the image to GHCR with provenance and SBOM, signs it keyless with cosign, and creates a GitHub release from the changelog; least-privilege permissions per job | Merged (PR #13). 1.0.0rc1 was released on 2026-12-22; 1.0.0rc2 and 1.0.0 follow after milestone 3 |
 | 2 | Security CI | ruff `S` rules, hadolint, Trivy image scan (SARIF upload; fails only on fixable HIGH/CRITICAL), coverage gate just below current coverage, OpenSSF Scorecard (weekly + README badge), every action pinned by SHA, default `permissions: contents: read`, PR concurrency with cancel-in-progress. A separate weekly workflow scans our own dependencies (`uv export` → scan) and runs a live-OSV canary (known PyYAML and Django findings); PR CI stays network-free | Merged (PR #14; uv pin PR #16) |
-| 3 | Review round | Code and security review in a fresh session; `docs/THREAT_MODEL.md`; `SECURITY.md` pointing to GitHub private vulnerability reporting; each fix as its own PR (with a test, per the bug-fix rule); Hypothesis property tests for the parsers against hostile manifests | Everything planned before 1.0.0rc2 is done: the fixes, the property tests, and the accuracy of docs and config (PRs #18–#35 and #37–#41), then [THREAT_MODEL.md](THREAT_MODEL.md) and [SECURITY.md](../SECURITY.md). Then the fixes of a last review (PR #43 and the parser fixes). What waits is in the list below |
+| 3 | Review round | Code and security review in a fresh session; `docs/THREAT_MODEL.md`; `SECURITY.md` pointing to GitHub private vulnerability reporting; each fix as its own PR (with a test, per the bug-fix rule); Hypothesis property tests for the parsers against hostile manifests | Everything planned before 1.0.0rc2 is done: the fixes, the property tests, and the accuracy of docs and config (PRs #18–#35 and #37–#41), then [THREAT_MODEL.md](THREAT_MODEL.md) and [SECURITY.md](../SECURITY.md). Then the fixes of a last review (PRs #43 and #44). What waits is in the list below |
 | 4 | Engine + CLI + Action | (a) Extract the scan engine from the API as a pure refactor: no behaviour change, existing tests pass unchanged. (b) Then a Typer CLI and a GitHub Action with `--fail-on <severity>` and SARIF output | Planned |
 | 5 | Range-verified `recommended_version` | Recommend a version only after checking it against every affected range of every finding for the package, not only the fixed events | Planned |
 | 6 | More lockfiles | `uv.lock` and `poetry.lock` parsers | Planned |
@@ -64,7 +64,8 @@ A milestone's detailed design is added to this file in that milestone's PR.
   - 7: "details unavailable" is shown although a readable copy of the advisory was fetched.
   - 8: the scan fails if the cache write can't open a database connection (`OSError`).
   - 9: an empty package name in `package.json` is accepted and sent to OSV.
-  - 10: `TOKEN@host/path` without a scheme shows the token.
+  - 10: `TOKEN@host/path` without a scheme shows the token. So do the local paths `./TOKEN@host/repo#egg=a`
+    and `org/TOKEN@host/a.zip#egg=a` in `requirements.txt`.
   - 12: a `Retry-After` header with a character such as `²` gives a 500.
 - A warning if `OSV_BASE_URL` is `http://`.
 - A separate database role with fewer rights for the API.
@@ -1264,6 +1265,20 @@ exceptions; UTF-16 files with a BOM are decoded.
   to the Dockerfile image by `scripts/check_uv_pin.py`.
 - Planned `required-version` in `pyproject.toml` dropped: it breaks Dependabot's uv
   updates (review decision).
+
+**2026-12-22: 1.0.0rc1 released with four pins younger than 7 days**
+- The 7-day rule for versions pinned by hand was added in the release PR (#17). Four existing pins were
+  younger. The PR listed them, and it was merged and released the same day without changing them:
+
+  | Pin | Released or built |
+  |---|---|
+  | `python:3.12-slim` (in the image) | 2026-12-19 |
+  | uv 0.14.0 (builds the image) | 2026-12-17 |
+  | hadolint v2.17.0 (CI only) | 2026-12-18 |
+  | `postgres:16-alpine` (Compose and CI) | 2026-12-16 |
+
+- This exception was for 1.0.0rc1 only. 1.0.0rc2 has the same four digests and needs none: all were at
+  least 7 days old on 2026-12-26.
 
 **2026-12-22: milestone 3 (review round) decisions**
 - `requirements.txt` options: anything not on the harmless list gives a warning, including text

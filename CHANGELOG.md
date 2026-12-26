@@ -9,11 +9,13 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
 
 ## [Unreleased]
 
+## [1.0.0rc2] - 2026-12-26
+
 ### Added
 
 - `docs/THREAT_MODEL.md` lists the threats, the protections with their proof, and the open risks.
   `SECURITY.md` explains how to report a vulnerability privately. The README now also lists
-  `pkg@//TOKEN@host` as a form in which a token isn't hidden.
+  `pkg@//TOKEN@host` and `TOKEN@github.com/org/repo` as forms in which a token isn't hidden.
 
 ### Fixed
 
@@ -98,7 +100,8 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   option stripping took quadratic time (denial of service with one small upload).
 - Credentials in uploaded URLs are no longer stored, returned or logged. `https://user:password@host`
   and `https://TOKEN@host` become `https://***@host`, and query strings become `?***`, in `raw_spec`,
-  `unverifiable_reason`, warnings and error messages. Results don't change.
+  `unverifiable_reason`, warnings and error messages. Results don't change. A few unusual forms aren't
+  hidden yet, see "Not covered" in the [README](https://github.com/sumeetkumar10/vuln-scanner-api#credentials-in-urls).
   **Scans saved by earlier versions keep the original text:** if you uploaded manifests with credentials
   in URLs, delete those scans and rotate the credentials. There is no migration.
 - The `Location` header of a new scan is a relative path (`/api/v1/scans/{id}`) and no longer uses the
@@ -181,5 +184,6 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   verified SHA-256 checksum.
 - Production code no longer relies on `assert` for invariants (stripped by `python -O`).
 
-[Unreleased]: https://github.com/sumeetkumar10/vuln-scanner-api/compare/v1.0.0rc1...HEAD
+[Unreleased]: https://github.com/sumeetkumar10/vuln-scanner-api/compare/v1.0.0rc2...HEAD
+[1.0.0rc2]: https://github.com/sumeetkumar10/vuln-scanner-api/compare/v1.0.0rc1...v1.0.0rc2
 [1.0.0rc1]: https://github.com/sumeetkumar10/vuln-scanner-api/releases/tag/v1.0.0rc1

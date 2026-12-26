@@ -317,9 +317,13 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
 **Caching.**
 - Full OSV records are cached in PostgreSQL, so the cache survives restarts and is shared
   between replicas.
-- Each cached record is checked against the `modified` timestamp that OSV's batch query
-  returns. A stale record is refetched, so the cache can't serve outdated data. The batch
-  query itself is never cached.
+- The batch query itself is never cached. It returns a `modified` date for each advisory, and a cached
+  record is only used if its own date is at least as new and not in the future. Otherwise it is
+  fetched again.
+- So a changed advisory is picked up as soon as OSV lists it with a newer date. If OSV changes a record
+  without a newer date, the cached copy stays in use.
+- A record dated in the future is used for the scan but never cached, because it would look newer than
+  any correction.
 - If PostgreSQL refuses a record, only that one isn't cached.
 - Advisories are cached in chunks while a scan runs. If a large scan runs out of time, what it has
   fetched so far stays cached, so trying again gets further.

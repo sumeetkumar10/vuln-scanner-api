@@ -170,7 +170,7 @@ async def test_fixed_version_with_5000_digits_keeps_the_finding(
     assert "can't be compared with installed '1.0'" in warning
 
 
-@pytest.mark.parametrize("cached_modified", [MODIFIED, "2099-01-01T00:00:00Z"])
+@pytest.mark.parametrize("cached_modified", [MODIFIED, "2026-02-01T00:00:00Z"])
 async def test_cached_record_with_another_id_is_fetched_again_and_replaced(
     api: httpx.AsyncClient, osv_mock: OsvMock, sessions: Sessions, cached_modified: str
 ) -> None:

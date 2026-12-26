@@ -18,8 +18,8 @@ Default decisions:
 - **Unverifiable dependencies are never sent to OSV.** They appear in the report with a reason
   and no findings. Nothing is guessed.
 - **The OSV detail cache lives in Postgres** (it survives restarts and is shared between
-  replicas). It is checked against the `modified` timestamp that querybatch returns, so it
-  can't go stale.
+  replicas). A cached record is used only if its `modified` is at least the one that querybatch
+  returns and not in the future. A change that OSV makes without a newer `modified` isn't noticed.
 - **Never under-report.** A finding whose details can't be fetched is kept with severity
   UNKNOWN.
 - Tooling: `uv` + `pyproject.toml`, ruff, mypy (strict), Python 3.12.
@@ -103,10 +103,10 @@ POST /api/v1/scans (multipart: file, optional format=)
                  local part): chunks of ≤1000; queries with next_page_token are re-sent
                  with page_token until none remain; stops at more than 3 *
                  MAX_FINDINGS_PER_SCAN matches → 413, scan failed
-              b. cache read, 250 ids at a time (own short tx each): hit if cached.modified >=
-                 modified and the id matches. The others are fetched 250 at a time:
+              b. cache read, 250 ids at a time (own short tx each): hit if modified <=
+                 cached.modified <= now (one app clock value per scan) and the id matches. The others are fetched 250 at a time:
                  OsvClient.get_vulns (bounded concurrency) → upsert (own short tx; a record the
-                 database refuses is skipped; if the write fails, a warning is logged, the scan
+                 database refuses, or dated in the future, is skipped; if the write fails, a warning is logged, the scan
                  goes on and caches no more). After each chunk only osv_record.report_record()
                  of its records is kept
               c. IDs whose details return 404 or can't be read → unavailable (kept, never
@@ -622,8 +622,8 @@ short cache transactions.
 - `VulnCacheRepository.get_many(ids)` returns the cached records among `ids`.
 - `VulnCacheRepository.upsert_many(records)`: `INSERT … ON CONFLICT (id) DO UPDATE … WHERE
   excluded.modified >= osv_vulnerabilities.modified`, so a record is never replaced by an older
-  one, unless the stored record has a different id than its key. Duplicate ids in one batch keep the
-  newest. A record without an id, or with a missing, invalid or timezone-less `modified` (or an
+  one, unless the stored record has a different id than its key or a `modified` in the future. Duplicate ids in one batch keep the
+  newest. A record without an id, or with a missing, invalid, timezone-less or future `modified` (or an
   invalid `withdrawn`), is not cached and is logged;
   the scan still uses it. Statements are chunked at 1000 rows/ids. Rows are sorted by id before
   chunking, so concurrent transactions lock them in the same order and can't deadlock.
@@ -771,6 +771,8 @@ raw input value.
   - chunks (F15b): the report is the same for any chunk size; a scan that hits the shared deadline keeps
     its finished chunks; no transaction is open while waiting on OSV; report code reads only kept fields
   - a record PostgreSQL refuses is the only one not cached; a cached record with a wrong id is replaced
+  - `modified` in the future: used but not cached; a row that already has one is refetched and replaced by
+    an older record, also by two scans at once; exactly now is cached, a microsecond later isn't
   - upload storage (F11): every file of the form is closed before parsing and before OSV, on every early
     exit and on cancellation; the upload isn't in memory during the OSV wait; a full disk (`/dev/full`)
     gives 503, malformed multipart still 400
@@ -1465,3 +1467,15 @@ exceptions; UTF-16 files with a BOM are decoded.
 - What happens to a scan when the client disconnects or the server stops was checked with a real uvicorn,
   PostgreSQL and a slow fake OSV. Only the description changed; the behaviour (F12) is fixed after 1.0.0.
 - `/docs` now lists 400 for POST, and the 422 of GET as problem+json. The responses didn't change.
+
+**2026-12-26: milestone 3, cached advisories dated in the future**
+- A wrong record with a future `modified` stayed in the cache until that date: it counted as fresh, and
+  the upsert refused every correction as older. Found while planning the threat model.
+- Such a record is still used for the scan, because its finding must not be lost, but isn't cached. Rows
+  that already have one repair themselves at the next scan that needs them, without a migration.
+- "Now" is one value of the app's clock per scan, with no tolerance. If the clock is behind, new records
+  are fetched again until it catches up.
+- A record that OSV changes while a scan is running can be in that scan's future. If another scan caches
+  it meanwhile, this one can put its slightly older copy back. The next scan sees the newer listed date
+  and fetches it again.
+- Still trusted: a wrong record with a normal date, until OSV lists a newer one.

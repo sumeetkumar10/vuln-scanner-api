@@ -1,14 +1,15 @@
 """Cache of full OSV records (``osv_vulnerabilities``).
 
 A cached record is never replaced by an older one: the upsert only updates when the
-incoming ``modified`` is at least the stored one, or the stored record has another id than its
-key. Repositories never commit.
+incoming ``modified`` is at least the stored one, or the stored record can't be right: it has
+another id than its key, or a ``modified`` in the future. A record with a ``modified`` in the
+future is never cached, because no correction could replace it. Repositories never commit.
 """
 
 import logging
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -32,9 +33,14 @@ _REFUSED_CLASSES = ("22", "23", "54")
 
 
 class VulnCacheRepository:
-    def __init__(self, session: AsyncSession, *, refused: int = 0) -> None:
-        """``refused``: how many records were already refused earlier in the same scan."""
+    def __init__(
+        self, session: AsyncSession, *, refused: int = 0, now: datetime | None = None
+    ) -> None:
+        """``refused``: how many records were already refused earlier in the same scan.
+        ``now``: the time of the scan; a ``modified`` after it is in the future.
+        """
         self._session = session
+        self._now = now or datetime.now(UTC)
         self.refused = refused
 
     @property
@@ -57,8 +63,8 @@ class VulnCacheRepository:
     async def upsert_many(self, records: Iterable[JsonObject]) -> int:
         """Insert or refresh records; return how many the database accepted.
 
-        A record without an ``id``, or with a missing/invalid ``modified`` or an invalid
-        ``withdrawn`` timestamp, is not cached (logged). The caller still uses it for the
+        A record without an ``id``, with a missing, invalid or future ``modified``, or with an
+        invalid ``withdrawn`` timestamp, is not cached (logged). The caller still uses it for the
         scan, so nothing is dropped from a report.
 
         A record that the database refuses is skipped: its chunk is undone and written again in
@@ -73,6 +79,9 @@ class VulnCacheRepository:
         for record in records:
             row = _row(record)
             if row is None:
+                continue
+            if row.modified > self._now:
+                logger.warning("OSV record %s not cached: 'modified' is in the future", row.id)
                 continue
             current = rows.get(row.id)
             if current is None or row.modified >= current.modified:
@@ -123,6 +132,7 @@ class VulnCacheRepository:
             },
             where=or_(
                 stmt.excluded.modified >= table.c.modified,
+                table.c.modified > self._now,
                 table.c.data["id"].astext.is_distinct_from(table.c.id),
             ),
         )

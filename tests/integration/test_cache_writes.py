@@ -10,6 +10,7 @@ import traceback
 import uuid
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -173,6 +174,25 @@ async def test_concurrent_upserts_in_opposite_order_do_not_deadlock(
     assert results.count(DEADLOCK) == 0, f"{results.count(DEADLOCK)} deadlocks in 3 rounds"
     assert results == [None] * 6
     assert len(await _cached_ids(committed)) == 3 * rows
+
+
+async def test_concurrent_repairs_of_future_dates_do_not_deadlock(committed: Sessions) -> None:
+    """Like above, but every cached row has a date in the future, so an older record replaces it."""
+    records = [_record(f"R-{i}") for i in range(10)]
+    future = datetime(2099, 1, 1, tzinfo=UTC)
+    async with committed.begin() as session:
+        session.add_all(OsvVulnerability(id=r["id"], modified=future, data=r) for r in records)
+    async with committed() as holder:
+        await VulnCacheRepository(holder).upsert_many([records[5]])
+        scans = [
+            asyncio.create_task(_upsert(committed, order)) for order in (records, records[::-1])
+        ]
+        await _until_blocked(committed, 2)
+        await holder.commit()
+    assert await asyncio.gather(*scans) == [None, None]
+    async with committed() as session:
+        dates = (await session.scalars(select(OsvVulnerability.modified))).all()
+    assert dates == [datetime.fromisoformat(MODIFIED)] * 10
 
 
 # ------------------------------------------------------------------ failed cache write

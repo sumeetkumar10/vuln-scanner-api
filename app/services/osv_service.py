@@ -3,11 +3,11 @@
 1. ``query_batch`` lists (id, modified) per dependency. PyPI local versions are asked
    about as their public version (``query_version``).
 2. Cache lookup: a cached record is used if its ``modified`` is at least the one
-   querybatch returned and it has the right id; otherwise (or if missing) it is fetched with
-   ``get_vulns``.
+   querybatch returned and not in the future, and it has the right id; otherwise (or if missing)
+   it is fetched with ``get_vulns``.
 3. Fetched records are upserted into the cache (withdrawn ones too), except any that the database
-   refuses. If the write fails, the scan goes on with the records it has. A later scan fetches
-   again what isn't cached.
+   refuses or whose ``modified`` is in the future. If the write fails, the scan goes on with the
+   records it has. A later scan fetches again what isn't cached.
    Steps 2 and 3 work in chunks. Of each record only what the report needs is kept
    (``report_record``), because full records of a large scan would take over 500 MB.
 4. IDs whose details returned 404 or can't be read are reported as unavailable (kept, never
@@ -15,15 +15,16 @@
 5. Withdrawn advisories are removed from the per-dependency lists and reported apart. One with an
    invalid ``withdrawn`` is kept, and also reported apart.
 
-Both OSV calls of one scan share a single ``Deadline`` (``OSV_TOTAL_TIMEOUT``).
+Both OSV calls of one scan share a single ``Deadline`` (``OSV_TOTAL_TIMEOUT``). "The future" is
+what comes after one reading of the clock at the start.
 This service owns its short cache transactions; it holds no transaction open while
 waiting on OSV.
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from itertools import batched
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -62,10 +63,21 @@ class OsvResult:
     invalid_withdrawn: list[str] = field(default_factory=list)  # sorted; reported as usual
 
 
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
 class OsvService:
-    def __init__(self, client: OsvClient, sessions: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        client: OsvClient,
+        sessions: async_sessionmaker[AsyncSession],
+        *,
+        clock: Callable[[], datetime] = _utc_now,
+    ) -> None:
         self._client = client
         self._sessions = sessions
+        self._clock = clock
 
     @property
     def client(self) -> OsvClient:
@@ -76,6 +88,7 @@ class OsvService:
         if not queries:
             return OsvResult()
 
+        now = self._clock()  # one time for the whole scan, for the cache lookups and writes
         deadline = self._client.new_deadline()  # one budget for both OSV calls
         ids_per_query, latest, packages = _listed(
             dependencies, await self._client.query_batch(queries, deadline=deadline)
@@ -103,7 +116,7 @@ class OsvService:
                 row = cached.get(vuln_id)
                 if (
                     row is not None
-                    and _is_fresh(row.modified, latest[vuln_id])
+                    and _is_fresh(row.modified, latest[vuln_id], now)
                     and record_id(row.data) == vuln_id
                 ):
                     keep(vuln_id, row.data)
@@ -112,7 +125,7 @@ class OsvService:
 
         missing: list[str] = []
         unreadable: list[str] = []
-        cache = _CacheWriter(self._sessions)
+        cache = _CacheWriter(self._sessions, now)
         for start in range(0, max(1, len(to_fetch)), _CHUNK):
             details = await self._client.get_vulns(
                 to_fetch[start : start + _CHUNK], deadline=deadline
@@ -157,8 +170,9 @@ class _CacheWriter:
     the next chunk would most likely end in the same way.
     """
 
-    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(self, sessions: async_sessionmaker[AsyncSession], now: datetime) -> None:
         self._sessions = sessions
+        self._now = now
         self._refused = 0
         self._stopped = False
 
@@ -167,7 +181,7 @@ class _CacheWriter:
             return
         try:
             async with self._sessions.begin() as session:
-                repository = VulnCacheRepository(session, refused=self._refused)
+                repository = VulnCacheRepository(session, refused=self._refused, now=self._now)
                 await repository.upsert_many(records.values())
             self._refused = repository.refused
             self._stopped = repository.gave_up
@@ -219,9 +233,12 @@ def _newer(a: datetime, b: datetime) -> bool:
         return False
 
 
-def _is_fresh(cached: datetime, listed: datetime) -> bool:
-    """Cached copy is usable if it is at least as new as querybatch says."""
+def _is_fresh(cached: datetime, listed: datetime, now: datetime) -> bool:
+    """Cached copy is usable if it is at least as new as querybatch says.
+
+    Not with a date in the future: it would look newer than every correction until then.
+    """
     try:
-        return cached >= listed
+        return listed <= cached <= now
     except TypeError:  # querybatch gave a timezone-less timestamp: can't tell, refetch
         return False

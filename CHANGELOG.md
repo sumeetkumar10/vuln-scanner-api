@@ -9,6 +9,8 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
 
 ## [Unreleased]
 
+## [1.0.0rc2] - 2026-12-26
+
 ### Added
 
 - `docs/THREAT_MODEL.md` lists the threats, the protections with their proof, and the open risks.
@@ -181,5 +183,6 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   verified SHA-256 checksum.
 - Production code no longer relies on `assert` for invariants (stripped by `python -O`).
 
-[Unreleased]: https://github.com/sumeetkumar10/vuln-scanner-api/compare/v1.0.0rc1...HEAD
+[Unreleased]: https://github.com/sumeetkumar10/vuln-scanner-api/compare/v1.0.0rc2...HEAD
+[1.0.0rc2]: https://github.com/sumeetkumar10/vuln-scanner-api/compare/v1.0.0rc1...v1.0.0rc2
 [1.0.0rc1]: https://github.com/sumeetkumar10/vuln-scanner-api/releases/tag/v1.0.0rc1

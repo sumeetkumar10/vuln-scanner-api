@@ -15,7 +15,7 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
 
 - `docs/THREAT_MODEL.md` lists the threats, the protections with their proof, and the open risks.
   `SECURITY.md` explains how to report a vulnerability privately. The README now also lists
-  `pkg@//TOKEN@host` as a form in which a token isn't hidden.
+  `pkg@//TOKEN@host` and `TOKEN@github.com/org/repo` as forms in which a token isn't hidden.
 
 ### Fixed
 
@@ -100,7 +100,8 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   option stripping took quadratic time (denial of service with one small upload).
 - Credentials in uploaded URLs are no longer stored, returned or logged. `https://user:password@host`
   and `https://TOKEN@host` become `https://***@host`, and query strings become `?***`, in `raw_spec`,
-  `unverifiable_reason`, warnings and error messages. Results don't change.
+  `unverifiable_reason`, warnings and error messages. Results don't change. A few unusual forms aren't
+  hidden yet, see "Not covered" in the [README](https://github.com/sumeetkumar10/vuln-scanner-api#credentials-in-urls).
   **Scans saved by earlier versions keep the original text:** if you uploaded manifests with credentials
   in URLs, delete those scans and rotate the credentials. There is no migration.
 - The `Location` header of a new scan is a relative path (`/api/v1/scans/{id}`) and no longer uses the

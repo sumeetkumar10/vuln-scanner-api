@@ -72,6 +72,126 @@ def test_skipped_with_warning(line: str, warning: str) -> None:
     assert warning in result.warnings[0]
 
 
+NO_NAME = "line 1: skipped URL or path requirement without #egg= name"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        ".",
+        "..",
+        ".[dev]",
+        ".[dev, test]",
+        ". ; python_version > '3.8'",
+        ".\\pkgs",
+        "pkgs/foo",
+        "pkgs\\foo",
+        "pkgs/foo/",
+        "pkgs/foo[dev]",
+        "pkgs/foo ; python_version > '3.8'",
+        "vendor/foo-1.0.tar.bz2",
+        "vendor/FOO-1.0.TBZ",
+        # An archive in the same folder. Without the "+" these would be valid names.
+        *(
+            f"foo-1.0+cu118{end}"
+            for end in (".zip", ".whl", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz")
+        ),
+        *(f"foo-1.0+cu118{end}" for end in (".tar.xz", ".txz", ".tar.lz", ".tlz", ".tar.lzma")),
+    ],
+)
+def test_local_path_is_skipped_and_the_rest_is_kept(line: str) -> None:
+    result = parser.parse(f"{line}\nrequests==2.19.0\n")
+    assert [(d.name, d.version) for d in result.dependencies] == [("requests", "2.19.0")]
+    assert result.warnings == [NO_NAME]
+
+
+def test_local_path_with_egg_name_is_unverifiable() -> None:
+    result = parser.parse("pkgs/foo#egg=foo")
+    [dep] = result.dependencies
+    assert (dep.name, dep.version, dep.raw_spec) == ("foo", None, "pkgs/foo#egg=foo")
+    assert dep.unverifiable_reason == "URL or local path requirement"
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "foo>=1/2",
+        "foo=2.0/",
+        "foo/bar==1.0",
+        "foo/bar~=1.0",
+        "foo/bar!",
+        ".foo==1",
+        "foo bar/baz",
+        "foo (1/2)",
+        "foo(/x)",
+        "foo[/x]",
+        "pkgs/foo[a/b]",
+        "'pkgs/foo'",
+        '"pkgs/foo"',
+        "{{ pkgs/foo }}",
+        "pkgs/foo ; nonsense",
+        "HTTPS://host.example/a",
+        "foo+cu118",
+        "foo:bar",
+        "foo-1.0+cu118.rar",
+    ],
+)
+def test_line_that_only_resembles_a_path_is_still_invalid(line: str) -> None:
+    with pytest.raises(ManifestParseError, match="line 1: invalid requirement"):
+        parser.parse(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "./TOKEN@github.com/org/repo",
+        "org/TOKEN@github.com/repo",
+        "user:TOKEN@github.com/org/repo",
+        "github:TOKEN@org/repo",
+        "https://TOKEN@github.com/org/repo",
+        "pkgs/TOKEN",
+        "pkgs/foo#TOKEN",
+        "TOKEN+x.tar.bz2",
+        ".[TOKEN]",
+        "pkgs/foo ; python_version > 'TOKEN'",
+    ],
+)
+def test_warning_shows_no_text_of_a_skipped_line(line: str) -> None:
+    result = parser.parse(line)
+    assert result.dependencies == []
+    assert result.warnings == [NO_NAME]
+
+
+def test_token_before_a_host_is_read_as_a_package_name() -> None:
+    """As in pip: "name@url" is a valid requirement, so the line isn't skipped (see the README)."""
+    result = parser.parse("TOKEN@github.com/org/repo")
+    [dep] = result.dependencies
+    assert (dep.name, dep.version) == ("TOKEN", None)
+    assert dep.unverifiable_reason == "direct URL reference"
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize(
+    ("line", "name", "version"),
+    [
+        *((f"foo-1.0{end}", f"foo-1.0{end}", None) for end in (".zip", ".whl", ".tar.bz2")),
+        ("foo.tgz==1.0", "foo.tgz", "1.0"),
+        ("foo @ pkgs/foo", "foo", None),
+        ("foo@./pkgs/foo", "foo", None),
+        ("foo @ file:///pkgs/foo-1.0.zip", "foo", None),
+        ("foo==1.0 ; platform_version == 'a/b'", "foo", "1.0"),
+        ("foo[a.b]==1.0", "foo", "1.0"),
+    ],
+)
+def test_valid_requirement_that_resembles_a_path_is_kept(
+    line: str, name: str, version: str | None
+) -> None:
+    result = parser.parse(line)
+    assert [(d.name, d.version) for d in result.dependencies] == [(name, version)]
+    assert result.warnings == []
+
+
 @pytest.mark.parametrize(
     "text",
     [

@@ -143,8 +143,8 @@ Running the same scan later will give different results as advisories are publis
 | Field | Meaning |
 |---|---|
 | `fix_available` | `true`: a fixed version newer than yours exists. `false`: the advisory's version ranges show that there is none. `null`: **unknown**. See [`fix_available`](#fix_available). |
-| `recommended_fix` | The smallest fixed version above the installed one. Stable releases are preferred. |
-| `recommended_version` | Per package: the highest `recommended_fix` among findings with `fix_available: true`. It is **not** a promise that the package is clean afterwards (see [Limitations](#limitations)). |
+| `recommended_fix` | The smallest fixed version above the installed one. Stable releases are preferred. It **can still be affected** by another range or another copy of the same advisory (see [Limitations](#limitations)). |
+| `recommended_version` | Per package: the highest `recommended_fix` among findings with `fix_available: true`. It **can still be affected** too, so it is not a promise that the package is clean afterwards (see [Limitations](#limitations)). |
 | `unresolved_findings` | Findings that upgrading to `recommended_version` does not address (`fix_available` false or null). |
 | `major_upgrade` | The upgrade crosses a breaking-version boundary. PyPI uses the epoch plus the first release number. npm uses the caret rule, so `0.1.x → 0.2.0` counts as major. |
 | `summary` | `null` (with `packages: []`) unless `status` is `completed`, so a failed scan can never look clean. |
@@ -240,7 +240,9 @@ anything is stored, returned or logged:
 - **Not covered:** a secret in the path of a URL (`https://host/TOKEN/a.whl`) or in place of a commit
   reference in a git URL (`git+https://host/a.git#TOKEN`), a token without a password after a single
   slash (`/TOKEN@host`, which looks like a path) or directly after a name and `@`
-  (`pkg@//TOKEN@host`, to be fixed after 1.0.0), and a URL written as a package name or as an exact
+  (`pkg@//TOKEN@host`, to be fixed after 1.0.0), a token before a host without a scheme
+  (`TOKEN@github.com/org/repo`, also to be fixed after 1.0.0; in `requirements.txt` the token is then
+  read as the package name), and a URL written as a package name or as an exact
   version (`a===https://...`), because names and versions are reported and sent to OSV as they are.
 
 **Scans saved by versions before 1.0.0rc2 keep the original text, including any credentials.** There is
@@ -472,11 +474,15 @@ disagree with it, and the release workflow refuses a tag that isn't `v` + that v
   `client_max_body_size`) and handle TLS and slow clients. Many slow uploads at the same time can
   fill the API's `/tmp` (16 MiB in Compose); new uploads then get a 503 until some finish. A proxy
   that buffers requests, or limits them per client, prevents that.
-- **`recommended_version` is not range-verified.**
-  - Findings store their fixed versions, not their full affected ranges.
-  - An advisory with several affected ranges could in principle still affect the highest
-    per-finding fix.
+- **`recommended_fix` and `recommended_version` can still be affected.** They come from the
+  advisories' fixed versions and aren't checked against the affected ranges:
+  - Another range of the same advisory can include the version. If one range is fixed in 1.5 and another
+    affects 1.4 up to 1.8, 1.5 is recommended although it is still affected.
+  - Another copy of the advisory can say more. If GHSA lists 1.5 as fixed and PYSEC 1.8, 1.5 is
+    recommended. `fixed_versions` lists both.
+  - Another advisory for the package can affect `recommended_version`.
   - Findings without a confirmed fix are counted in `unresolved_findings`, not hidden.
+  - Scan again after upgrading.
 - **Ecosystems:** PyPI and npm only. `package-lock.json` v1 is rejected; regenerate it with
   npm 7 or newer. Transitive dependencies are only seen through lockfiles.
 - **npm workspaces** are recognised by plain paths, `*`, `?`, `**` and `!` in `workspaces`. With

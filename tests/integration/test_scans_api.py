@@ -358,6 +358,21 @@ async def test_fix_warning_is_persisted_in_scan_warnings(
     assert got.json()["warnings"] == body["warnings"]
 
 
+async def test_local_path_does_not_stop_the_scan_of_the_other_lines(
+    api: httpx.AsyncClient, osv_mock: OsvMock
+) -> None:
+    osv_mock.add("PyPI", "requests", "2.31.0", load_vuln("GHSA-9wx4-h78v-vm56"))
+    resp = await _post(api, b".\norg/TOKEN@github.com/repo\nrequests==2.31.0\n")
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    [package] = body["packages"]
+    assert (package["name"], len(package["findings"])) == ("requests", 1)
+    assert body["warnings"] == [
+        f"line {n}: skipped URL or path requirement without #egg= name" for n in (1, 2)
+    ]
+    assert "TOKEN" not in resp.text
+
+
 @pytest.mark.parametrize(
     ("filename", "content", "parser_warnings"),
     [

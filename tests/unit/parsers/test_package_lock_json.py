@@ -448,3 +448,43 @@ def test_many_links_with_hostile_patterns_stay_fast() -> None:
         result = parser.parse(_lock(packages))
     assert len(result.dependencies) == 5_000  # over the limit: reported, never skipped
     assert result.warnings == [UNIDENTIFIED]
+
+
+# ------------------------------------------------------------------ "node_modules" in a name
+
+
+@pytest.mark.parametrize("folder", ["my_node_modules", "packages/my_node_modules"])
+def test_workspace_below_a_folder_ending_in_node_modules(folder: str) -> None:
+    """It is the project's own code, not the public lodash, and what it declares is checked."""
+    packages: Lock = {
+        "": {"workspaces": [f"{folder}/*"]},
+        "node_modules/lodash": {"resolved": f"{folder}/lodash", "link": True},
+        f"{folder}/lodash": {"version": "1.0.0", "dependencies": {"left-pad": "1", "a": "1"}},
+        f"{folder}/lodash/node_modules/a": {"version": "1.2.3"},
+    }
+    result = parser.parse(_lock(packages))
+    assert [(d.name, d.version, d.source) for d in result.dependencies] == [
+        ("a", "1.2.3", f"{folder}/lodash/node_modules/a"),
+        ("left-pad", None, f"{folder}/lodash: dependencies.left-pad"),
+    ]
+    assert result.warnings == []
+
+
+def test_other_folder_below_one_ending_in_node_modules_gives_a_warning() -> None:
+    result = parser.parse(_lock({"": {}, "my_node_modules/lodash": {"version": "1.0.0"}}))
+    assert result.dependencies == []
+    assert result.warnings[0].startswith("my_node_modules/lodash: skipped folder that is neither")
+
+
+@pytest.mark.parametrize("before", ["", "node_modules/a/", "packages/ui/"])
+def test_scope_ending_in_node_modules_keeps_its_name(before: str) -> None:
+    path = f"{before}node_modules/@my_node_modules/lodash"
+    [dep] = parser.parse(_lock({path: {"version": "1.0.0"}})).dependencies
+    assert (dep.name, dep.version, dep.source) == ("@my_node_modules/lodash", "1.0.0", path)
+
+
+def test_linked_folder_with_a_scope_ending_in_node_modules_keeps_its_name() -> None:
+    path = "node_modules/@my_node_modules/lodash"
+    packages: Lock = {path: {"resolved": "vendor/lodash", "link": True}, "vendor/lodash": {}}
+    [dep] = parser.parse(_lock(packages)).dependencies
+    assert (dep.name, dep.version) == ("@my_node_modules/lodash", None)

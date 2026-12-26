@@ -103,7 +103,7 @@ the damage, but doesn't protect the data.
   summary, so it doesn't look clean.
 - **The weekly scan of our own dependencies passes on an empty report (F19).** `self_scan_problems` in
   [live_check.py](../scripts/live_check.py) doesn't check that any package was scanned.
-- **`pkg@//TOKEN@host` shows the token** in the report, and it is stored
+- **`pkg@//TOKEN@host` and `TOKEN@host/path` show the token** in the report, and it is stored
   ([README](../README.md#credentials-in-urls)).
 
 **Accepted for now**

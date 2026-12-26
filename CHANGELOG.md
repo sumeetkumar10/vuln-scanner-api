@@ -80,6 +80,10 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   range of Git commits or a `limit`, or if its ranges are missing or malformed. Reports of earlier
   scans keep their value.
 - Git and file sources in `package-lock.json` are recognised whatever the case of the URL scheme.
+- A local path such as `.`, `.[dev]`, `pkgs/foo` or `vendor/foo-1.0.tar.bz2` in `requirements.txt` no longer
+  makes the whole file a 422. The line is skipped with a warning, as other paths already were.
+- In `package-lock.json`, a workspace in a folder such as `my_node_modules/` is no longer reported as the
+  public package with its name, and a scope such as `@my_node_modules` is no longer cut off.
 - Docker Compose now passes the settings in `.env` or the shell to the API. Before, all of them except
   the database credentials and `API_PORT` were ignored. `DATABASE_URL` is still built from `POSTGRES_*`.
   Check your `.env`: values that had no effect until now do.

@@ -12,6 +12,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from packaging.markers import InvalidMarker, Marker
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import Specifier
 from packaging.utils import canonicalize_name
@@ -33,6 +34,13 @@ _LINE_OPTION_RE = re.compile(r"\s--?[A-Za-z]")
 _PART_RE = re.compile(r"[,(]|\b(?:and|or)\b")
 _EGG_RE = re.compile(r"[#&]egg=(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)")
 _URL_OR_PATH_RE = re.compile(r"^([a-z][a-z0-9+.-]*://|\.{0,2}/|[A-Za-z]:\\)|\.(whl|zip|tar\.gz)$")
+_ARCHIVES = (  # pip's list
+    *(".zip", ".whl", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz"),
+    *(".tar.xz", ".txz", ".tar.lz", ".tlz", ".tar.lzma"),
+)
+_EXTRAS_AT_END_RE = re.compile(r"\[[\w\s.,-]*\]$")
+# pip would accept these in a path that exists. Here they rather mean a mistyped requirement or URL.
+_NOT_IN_A_PATH_RE = re.compile(r"://|[\s<>=!~'\"()\[\]{}]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +99,30 @@ def _pinned_version(specifiers: list[Specifier]) -> tuple[str | None, str | None
         return None, f"wildcard version {wildcard[0]}"
     joined = ",".join(sorted(map(str, specifiers)))
     return None, f"version range {joined}"
+
+
+def _is_url_or_path(text: str) -> bool:
+    """Whether a line that isn't a valid requirement is a URL or a local path.
+
+    For a path, pip looks for a leading dot, a separator or an archive name, and then whether it
+    exists. Only the text is known here, so a line that could also be a typing error is no path.
+    """
+    text = text.split("#", 1)[0]
+    if _URL_OR_PATH_RE.search(text):
+        return True
+    path, _, marker = text.partition(";")
+    path = _EXTRAS_AT_END_RE.sub("", path.strip()).rstrip()
+    looks_like_path = (
+        path.startswith(".") or "/" in path or "\\" in path or path.lower().endswith(_ARCHIVES)
+    )
+    if not looks_like_path or _NOT_IN_A_PATH_RE.search(path):
+        return False
+    if marker.strip():
+        try:
+            Marker(marker)
+        except InvalidMarker:
+            return False
+    return True
 
 
 class RequirementsTxtParser:
@@ -154,7 +186,7 @@ class RequirementsTxtParser:
         try:
             req = Requirement(text)
         except InvalidRequirement as exc:
-            if not _URL_OR_PATH_RE.search(text.split("#", 1)[0]):
+            if not _is_url_or_path(text):
                 raise ManifestParseError(
                     f"{source}: invalid requirement '{shorten(text)}': {shorten(str(exc))}"
                 ) from exc

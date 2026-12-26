@@ -48,10 +48,26 @@ A milestone's detailed design is added to this file in that milestone's PR.
 |---|---|---|---|
 | 1 | v1.0.0 release | `CHANGELOG.md` (Keep a Changelog); a single version source (`pyproject.toml`) with a check that the tag matches it; a `v*` tag workflow that builds and pushes the image to GHCR with provenance and SBOM, signs it keyless with cosign, and creates a GitHub release from the changelog; least-privilege permissions per job | Merged (PR #13). 1.0.0rc1 was released on 2026-12-22; 1.0.0rc2 and 1.0.0 follow after milestone 3 |
 | 2 | Security CI | ruff `S` rules, hadolint, Trivy image scan (SARIF upload; fails only on fixable HIGH/CRITICAL), coverage gate just below current coverage, OpenSSF Scorecard (weekly + README badge), every action pinned by SHA, default `permissions: contents: read`, PR concurrency with cancel-in-progress. A separate weekly workflow scans our own dependencies (`uv export` → scan) and runs a live-OSV canary (known PyYAML and Django findings); PR CI stays network-free | Merged (PR #14; uv pin PR #16) |
-| 3 | Review round | Code and security review in a fresh session; `docs/THREAT_MODEL.md`; `SECURITY.md` pointing to GitHub private vulnerability reporting; each fix as its own PR (with a test, per the bug-fix rule); Hypothesis property tests for the parsers against hostile manifests | Everything planned before 1.0.0rc2 is done: the fixes, the property tests, and the accuracy of docs and config (PRs #18–#35 and #37–#41), then [THREAT_MODEL.md](THREAT_MODEL.md) and [SECURITY.md](../SECURITY.md). After 1.0.0: F12 (scans left `pending`), F19 (self-scan passes on an empty report) and the token shown in `pkg@//TOKEN@host` |
+| 3 | Review round | Code and security review in a fresh session; `docs/THREAT_MODEL.md`; `SECURITY.md` pointing to GitHub private vulnerability reporting; each fix as its own PR (with a test, per the bug-fix rule); Hypothesis property tests for the parsers against hostile manifests | Everything planned before 1.0.0rc2 is done: the fixes, the property tests, and the accuracy of docs and config (PRs #18–#35 and #37–#41), then [THREAT_MODEL.md](THREAT_MODEL.md) and [SECURITY.md](../SECURITY.md). Then the fixes of a last review (PR #43 and the parser fixes). What waits is in the list below |
 | 4 | Engine + CLI + Action | (a) Extract the scan engine from the API as a pure refactor: no behaviour change, existing tests pass unchanged. (b) Then a Typer CLI and a GitHub Action with `--fail-on <severity>` and SARIF output | Planned |
 | 5 | Range-verified `recommended_version` | Recommend a version only after checking it against every affected range of every finding for the package, not only the fixed events | Planned |
 | 6 | More lockfiles | `uv.lock` and `poetry.lock` parsers | Planned |
+
+**After 1.0.0.** Known, documented where users are affected, and each fixed in its own PR:
+- F12: a scan stays `pending` if the server stops.
+- F19: the weekly self-scan passes on an empty report.
+- `pkg@//TOKEN@host` shows the token.
+- From the review before 1.0.0rc2, with its numbers:
+  - 2: `recommended_fix` can be a version that another range or another copy of the advisory still affects
+    (belongs to milestone 5).
+  - 5: a failing outbound proxy (`httpx.ProxyError`) gives a 500 instead of a retry and a 502.
+  - 7: "details unavailable" is shown although a readable copy of the advisory was fetched.
+  - 8: the scan fails if the cache write can't open a database connection (`OSError`).
+  - 9: an empty package name in `package.json` is accepted and sent to OSV.
+  - 10: `TOKEN@host/path` without a scheme shows the token.
+  - 12: a `Retry-After` header with a character such as `²` gives a 500.
+- A warning if `OSV_BASE_URL` is `http://`.
+- A separate database role with fewer rights for the API.
 
 Later, not yet planned: authentication and rate limiting; background scans (the `status`
 column already allows it); observability; a demo deployment; scan diff (what changed
@@ -338,7 +354,12 @@ class ManifestParser(Protocol):
 **What counts as pinned:**
 - **requirements.txt:** exactly one non-wildcard `==` / `===` specifier.
   - Unverifiable: ranges, `==1.*`, bare names, `name @ url`, URL / path / `-e` with `#egg=`.
-  - Skipped with a warning: `-r` / `-c` includes, and nameless URL or `-e` lines.
+  - Skipped with a warning: `-r` / `-c` includes, and nameless URL, path or `-e` lines. The warning shows
+    nothing of a URL or path.
+  - A line that isn't a valid requirement is a local path by pip's rule: a leading dot, a separator (`/`
+    or `\`) or an archive ending. pip also checks that the path exists, which isn't possible here. So the
+    line stays a 422 if, without extras and marker, it has spaces, quotes, brackets, `://` or any of
+    `<>=!~`, or if its marker is invalid: `foo>=1/2` is a typing error, not a folder.
   - Options (`pip_options.py`) follow pip's syntax: attached, separate or `=` values, unambiguous
     prefixes, quotes, several options per line. Each one gives a dependency or a warning, unless
     it is on the explicit `HARMLESS` list (`--index-url`, `--pre`, `--hash`, ...). Unknown,
@@ -355,7 +376,8 @@ class ManifestParser(Protocol):
 - **package-lock.json v2/v3:** entries in the `packages` map. Each one gives a dependency, a
   warning or a 422, except the root `""` and the project's workspaces.
   - Name: the entry's `name` field wins over the `node_modules/` path segment (aliased
-    installs), but only for entries under `node_modules/`.
+    installs), but only for entries under `node_modules/`. Only a whole segment counts, so
+    `my_node_modules/a` is a folder of the project and `@my_node_modules/a` a scoped package.
   - Links (`link` is exactly `true`): skipped only if the folder matches the root's `workspaces`
     patterns (`npm_workspaces.py`); any other linked folder is unverifiable, under the target's
     `name` if it has one. Patterns support plain paths, `*`, `?`, `**` and `!`. Anything
@@ -1508,3 +1530,13 @@ exceptions; UTF-16 files with a BOM are decoded.
   goes before V3 and V2, also when its score is lower.
 - An entry with `last_known_affected_version_range` never proves "no fix". That includes one with an older
   fix and a range that was opened again. The value isn't read, so a malformed one counts too.
+
+**2026-12-26: milestone 3, local paths and `node_modules` as a whole segment**
+- One line such as `.` or `pkgs/foo` made a whole `requirements.txt` a 422. It now gives the existing warning.
+  The check still runs only on lines that aren't valid requirements, so none of those can be skipped.
+- "Contains a separator" alone, as in pip, would also have hidden typing errors such as `foo>=1/2`. The
+  narrower rule keeps them a 422. A real folder with such a name is one too, as before.
+- `TOKEN@github.com/org/repo` is a valid requirement for pip (`name@url`), so it isn't skipped. The token is
+  shown as the package name (after 1.0.0, finding 10).
+- `my_node_modules/lodash`, a workspace, was reported as the public lodash, and what it declares wasn't
+  checked. `@my_node_modules/lodash` lost its scope. Both compared text instead of path segments.

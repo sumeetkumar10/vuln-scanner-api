@@ -1,12 +1,12 @@
 """Warnings about the ``resolved`` URLs of pinned package-lock.json entries (F6)."""
 
 import json
-import time
 
 import pytest
 
 from app.parsers.base import ParsedManifest, PinStatus
 from app.parsers.package_lock_json import PackageLockJsonParser
+from tests.cpu_limit import cpu_limit
 
 NPM = "https://registry.npmjs.org"
 SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -263,9 +263,8 @@ def test_unverifiable_entries_do_not_warn() -> None:
     ids=range(11),
 )
 def test_long_urls_stay_fast(resolved: str) -> None:
-    start = time.process_time()
-    warnings = _warnings("a", "1.0.0", resolved)
-    assert time.process_time() - start < 1
+    with cpu_limit(1):
+        warnings = _warnings("a", "1.0.0", resolved)
     assert warnings
     assert all(len(w) < 500 for w in warnings)
 
@@ -275,7 +274,6 @@ def test_many_urls_stay_fast() -> None:
         f"node_modules/p{i}": {"version": "1.0.0", "resolved": f"https://h{i}.example/p.tgz"}
         for i in range(20_000)
     }
-    start = time.process_time()
-    result = _parse(packages)
-    assert time.process_time() - start < 2
+    with cpu_limit(2):
+        result = _parse(packages)
     assert len(result.warnings) == 1

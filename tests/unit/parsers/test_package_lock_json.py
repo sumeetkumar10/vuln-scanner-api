@@ -1,11 +1,11 @@
 import json
-import time
 
 import pytest
 
 from app.core.errors import ManifestParseError
 from app.parsers.base import ParsedDependency, PinStatus, dedupe
 from app.parsers.package_lock_json import PackageLockJsonParser
+from tests.cpu_limit import cpu_limit
 from tests.unit.parsers.conftest import ManifestLoader
 
 parser = PackageLockJsonParser()
@@ -434,9 +434,8 @@ def test_deep_workspace_folder_stays_fast() -> None:
         "node_modules/p0": {"version": "1.0.0"},
     }
     text = _lock(packages)
-    start = time.process_time()
-    missing = _missing(packages)
-    assert time.process_time() - start < 0.5
+    with cpu_limit(0.5):
+        missing = _missing(packages)
     assert len(missing) == 5_000
     assert len(text) < 2 * 1024 * 1024  # an upload this size is accepted
 
@@ -445,8 +444,7 @@ def test_many_links_with_hostile_patterns_stay_fast() -> None:
     packages: Lock = {"": {"workspaces": ["*" + "a" * 200 + "b"] * 100}}
     for i in range(5_000):
         packages[f"node_modules/p{i}"] = {"resolved": "a" * 250 + str(i), "link": True}
-    start = time.process_time()
-    result = parser.parse(_lock(packages))
-    assert time.process_time() - start < 0.5
+    with cpu_limit(0.5):
+        result = parser.parse(_lock(packages))
     assert len(result.dependencies) == 5_000  # over the limit: reported, never skipped
     assert result.warnings == [UNIDENTIFIED]

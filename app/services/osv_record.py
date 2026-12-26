@@ -7,6 +7,7 @@ advisory can't fail a scan.
 
 import logging
 from collections.abc import Collection
+from datetime import datetime
 from typing import Any
 
 from packaging.utils import canonicalize_name
@@ -86,8 +87,8 @@ def _package(entry: object) -> Package | None:
     return Ecosystem(ecosystem), normalize_name(Ecosystem(ecosystem), name)
 
 
-def is_withdrawn(vuln: JsonObject) -> bool:
-    return read_withdrawn(vuln).at is not None
+def is_withdrawn(vuln: JsonObject, now: datetime | None = None) -> bool:
+    return read_withdrawn(vuln, now).at is not None
 
 
 def summary_text(vuln: JsonObject) -> str:
@@ -107,6 +108,7 @@ def summary_text(vuln: JsonObject) -> str:
 _RECORD_FIELDS = ("id", "aliases", "withdrawn", "severity")
 _DATABASE_FIELDS = ("severity",)
 _ENTRY_FIELDS = ("ranges", "severity")
+_ENTRY_DATABASE_FIELDS = ("last_known_affected_version_range",)
 _PACKAGE_FIELDS = ("ecosystem", "name")
 
 
@@ -125,16 +127,13 @@ def report_record(
         shared = {}
     kept = _pick(vuln, _RECORD_FIELDS, shared)
     kept["summary"] = summary_text(vuln)
-    if "database_specific" in vuln:
-        specific = vuln["database_specific"]
-        kept["database_specific"] = (
-            _pick(specific, _DATABASE_FIELDS, shared) if isinstance(specific, dict) else {}
-        )
+    kept |= _pick_database_specific(vuln, _DATABASE_FIELDS, shared)
     if "affected" in vuln:
         kept["affected"] = [
             {
                 "package": _pick(entry["package"], _PACKAGE_FIELDS, shared),
                 **_pick(entry, _ENTRY_FIELDS, shared),
+                **_pick_database_specific(entry, _ENTRY_DATABASE_FIELDS, shared),
             }
             for entry in _affected_entries(vuln, packages)
         ]
@@ -143,6 +142,17 @@ def report_record(
 
 def _pick(source: JsonObject, fields: tuple[str, ...], shared: dict[str, str]) -> JsonObject:
     return {field: _shared(source[field], shared) for field in fields if field in source}
+
+
+def _pick_database_specific(
+    source: JsonObject, fields: tuple[str, ...], shared: dict[str, str]
+) -> JsonObject:
+    """``database_specific`` with only ``fields``: nothing if missing, empty if malformed."""
+    if "database_specific" not in source:
+        return {}
+    specific = source["database_specific"]
+    picked = _pick(specific, fields, shared) if isinstance(specific, dict) else {}
+    return {"database_specific": picked}
 
 
 def _shared(value: Any, shared: dict[str, str]) -> Any:  # Any: JSON of every type

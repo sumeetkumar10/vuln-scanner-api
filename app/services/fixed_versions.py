@@ -201,8 +201,13 @@ def _version_events(entry: JsonObject, vuln_id: str) -> list[JsonObject]:
 def _can_prove_no_fix(entry: JsonObject, ecosystem: Ecosystem) -> bool:
     """Whether the entry has ranges and each of them would show a fix if there was one.
 
-    GIT ranges hold commits, and after ``last_affected`` or ``limit`` later versions may be safe.
+    GIT ranges hold commits, and after ``last_affected`` or ``limit`` later versions may be safe. So
+    may those after GHSA's ``last_known_affected_version_range``; its value isn't read, because even
+    a malformed one means that the ranges don't say everything.
     """
+    specific = entry.get("database_specific")
+    if isinstance(specific, dict) and "last_known_affected_version_range" in specific:
+        return False
     ranges = entry.get("ranges")
     return (
         isinstance(ranges, list)

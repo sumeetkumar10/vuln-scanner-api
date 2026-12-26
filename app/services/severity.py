@@ -7,7 +7,8 @@ Source order (first that yields a result wins):
   3. ``database_specific.severity`` (GHSA label)
   4. UNKNOWN with source ``none``
 
-A vector that won't parse is logged (ID and type only) and the next one is tried.
+Several vectors of the same type: the highest score wins, whatever their order. A vector that won't
+parse is logged (ID and type only) and doesn't stop the others.
 """
 
 import logging
@@ -68,7 +69,7 @@ def score(vuln: JsonObject, ecosystem: Ecosystem, normalized_name: str) -> Sever
     ]
     if per_entry:
         # Several matching entries disagree: report the worst (never under-report).
-        return max(per_entry, key=lambda r: (r.score or Decimal(0), r.severity.rank))
+        return _worst(per_entry)
 
     if (top_level := _from_severity_list(vuln.get("severity"), vuln_id)) is not None:
         return top_level
@@ -79,6 +80,10 @@ def score(vuln: JsonObject, ecosystem: Ecosystem, normalized_name: str) -> Sever
     return SeverityResult(Severity.UNKNOWN, SeveritySource.NONE)
 
 
+def _worst(results: list[SeverityResult]) -> SeverityResult:
+    return max(results, key=lambda r: (r.score or Decimal(0), r.severity.rank))
+
+
 def _from_severity_list(items: object, vuln_id: str) -> SeverityResult | None:
     if items is None:
         return None
@@ -86,6 +91,7 @@ def _from_severity_list(items: object, vuln_id: str) -> SeverityResult | None:
         logger.warning("OSV record %s: 'severity' is not a list", vuln_id)
         return None
     for cvss_type in _CVSS_TYPES:
+        results: list[SeverityResult] = []
         for item in items:
             if not isinstance(item, dict) or item.get("type") != cvss_type:
                 continue
@@ -94,9 +100,11 @@ def _from_severity_list(items: object, vuln_id: str) -> SeverityResult | None:
                 logger.warning("OSV record %s: %s score is not a string", vuln_id, cvss_type)
                 continue
             try:
-                return _score_vector(cvss_type, vector)
+                results.append(_score_vector(cvss_type, vector))
             except (CVSSError, KeyError):
                 logger.warning("OSV record %s: unparseable %s vector", vuln_id, cvss_type)
+        if results:
+            return _worst(results)
     return None
 
 

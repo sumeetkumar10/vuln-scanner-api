@@ -159,7 +159,8 @@ Running the same scan later will give different results as advisories are publis
 
 The value is `null` when no newer fixed version is known and any of these is true:
 
-- The advisory lists the last affected version (`last_affected`) but no fix. Later versions may be safe.
+- The advisory gives the last affected version (`last_affected`, or GitHub's
+  `last_known_affected_version_range`). Later versions may be safe.
 - It has a range of Git commits, which the scanner can't compare with versions.
 - Its ranges are missing or malformed, end in a `limit`, or it has only a list of affected versions.
 - A version can't be compared, or the advisory's details are unavailable.
@@ -289,8 +290,8 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
 - A malformed field in one advisory is logged and treated as missing. It never fails the
   scan or hides the finding.
 - Withdrawn advisories are skipped, and the report lists them in a warning. An advisory only counts as
-  withdrawn with a valid timestamp that has a timezone. With any other value, such as `"false"`, the
-  finding stays and the report has a warning.
+  withdrawn with a valid timestamp that has a timezone and isn't after the start of the scan. With any
+  other value, such as `"false"` or a date in 2099, the finding stays and the report has a warning.
 - A manifest with no dependencies completes with a warning that nothing was checked, so it can't
   pass for a clean scan.
 
@@ -339,6 +340,8 @@ is in **[docs/PLAN.md](docs/PLAN.md)**.
 2. the top-level CVSS vector (v4, then v3.x, then v2), scored with the `cvss` library
 3. the advisory's own label (for example GHSA "MODERATE")
 4. otherwise `unknown`
+
+If there are several vectors of the same CVSS version, the highest score counts.
 
 **Bounded resources.**
 - Request bodies are limited by `Content-Length` and, for chunked uploads, by counting bytes

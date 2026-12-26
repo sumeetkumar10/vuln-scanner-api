@@ -63,7 +63,7 @@ flowchart LR
 | Answers changed or read on the way | HTTPS by default, with certificate checks that nothing in the code turns off. A redirect is an error | [config.py](../app/core/config.py), [main.py](../app/main.py), [osv.py](../app/clients/osv.py) | **`OSV_BASE_URL` also accepts `http://`, without a warning.** Then anyone on the way can read the package names and make every package look clean. No test covers HTTPS |
 | An unreadable answer looks clean | The scan fails (502), or the finding is kept as `unknown` | [test_osv_responses.py (client)](../tests/unit/clients/test_osv_responses.py), [test_osv_responses.py (API)](../tests/integration/test_osv_responses.py) | A readable but wrong answer is believed |
 | Huge or compressed answer | Size is limited while reading and unpacking | [test_osv_responses.py (client)](../tests/unit/clients/test_osv_responses.py) | None known |
-| Wrong `withdrawn` or fix data hides a finding | The finding is kept, and the fix is `unknown` | [test_advisory_fields.py](../tests/integration/test_advisory_fields.py) | Well-formed but wrong data is believed |
+| Wrong `withdrawn` or fix data hides a finding | An invalid or future `withdrawn` is ignored and the finding kept. Without proof of "no fix", the fix is unknown (`null`) | [test_advisory_fields.py](../tests/integration/test_advisory_fields.py) | Well-formed but wrong data is believed |
 | A wrong record stays in the cache | It is replaced when OSV lists a newer date. Records dated in the future are never cached or trusted | [test_cache_dates.py](../tests/integration/test_cache_dates.py) | A wrong record with a normal date is trusted until OSV lists a newer one |
 
 ### 4. Repository → GitHub Actions

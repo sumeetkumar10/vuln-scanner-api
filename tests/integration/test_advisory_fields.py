@@ -1,6 +1,6 @@
 """Malformed advisory fields end to end (F16)."""
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -8,8 +8,13 @@ import pytest
 from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.clients.osv import OsvClient
+from app.core.config import Settings
 from app.core.types import JsonObject
 from app.db.models import OsvVulnerability
+from app.parsers.registry import default_registry
+from app.services.osv_service import OsvService
+from tests.conftest import OSV_TEST_BASE_URL
 from tests.integration.osv_mock import OsvMock
 
 pytestmark = pytest.mark.integration
@@ -79,6 +84,92 @@ async def test_invalid_withdrawn_in_a_cached_record_keeps_the_finding(
     assert [f["id"] for f in body["packages"][0]["findings"]] == ["ADV"]
     assert body["warnings"] == [WARNING + "ADV"]
     assert osv_mock.fetched == []
+
+
+FUTURE = "2099-01-01T00:00:00Z"
+
+
+async def test_withdrawn_in_the_future_keeps_the_finding_with_a_warning(
+    api: httpx.AsyncClient, osv_mock: OsvMock, sessions: Sessions
+) -> None:
+    osv_mock.add("PyPI", "pkg", "1.0", _record("ADV", {"fixed": "2.0"}, withdrawn=FUTURE))
+    for _ in range(2):
+        body = await _scan(api)
+        [finding] = body["packages"][0]["findings"]
+        assert (finding["id"], finding["severity"]) == ("ADV", "critical")
+        assert body["warnings"] == [WARNING + "ADV"]
+        assert await _cached_ids(sessions) == []
+    assert osv_mock.fetched == ["ADV", "ADV"]
+
+
+async def test_cached_record_withdrawn_in_the_future_keeps_the_finding(
+    api: httpx.AsyncClient, osv_mock: OsvMock, sessions: Sessions
+) -> None:
+    """A row that an earlier version of the app saved, with the date in its column too."""
+    record = _record("ADV", {"fixed": "2.0"}, withdrawn=FUTURE)
+    osv_mock.add("PyPI", "pkg", "1.0", record)
+    async with sessions.begin() as session:
+        await session.execute(
+            insert(OsvVulnerability).values(
+                id="ADV",
+                modified=datetime.fromisoformat(MODIFIED),
+                withdrawn=datetime.fromisoformat(FUTURE),
+                data=record,
+            )
+        )
+    body = await _scan(api)
+    assert [f["id"] for f in body["packages"][0]["findings"]] == ["ADV"]
+    assert body["warnings"] == [WARNING + "ADV"]
+    assert osv_mock.fetched == []
+
+
+@pytest.mark.parametrize(
+    ("after", "is_withdrawn"),
+    [(timedelta(0), True), (timedelta(microseconds=1), False)],
+    ids=["exactly-now", "a-microsecond-later"],
+)
+async def test_withdrawn_is_compared_with_the_time_of_the_scan(
+    settings: Settings, osv_mock: OsvMock, sessions: Sessions, after: timedelta, is_withdrawn: bool
+) -> None:
+    """The clock is in the past, so a check that reads the current time instead would fail."""
+    now = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    osv_mock.add("PyPI", "pkg", "1.0", _record("ADV", withdrawn=(now + after).isoformat()))
+    dependencies = default_registry.parse(b"pkg==1.0\n", filename="requirements.txt").dependencies
+    async with httpx.AsyncClient(base_url=OSV_TEST_BASE_URL) as http:
+        service = OsvService(OsvClient(http, settings), sessions, clock=lambda: now)
+        result = await service.find_vulns(dependencies)
+    assert result.vuln_ids == ([[]] if is_withdrawn else [["ADV"]])
+    assert result.withdrawn == (["ADV"] if is_withdrawn else [])
+    assert result.invalid_withdrawn == ([] if is_withdrawn else ["ADV"])
+    assert await _cached_ids(sessions) == (["ADV"] if is_withdrawn else [])
+
+
+async def test_two_vectors_of_one_type_are_reported_with_the_higher_score(
+    api: httpx.AsyncClient, osv_mock: OsvMock
+) -> None:
+    low = "CVSS:3.1/AV:P/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N"
+    critical = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+    severity = [{"type": "CVSS_V3", "score": vector} for vector in (low, critical)]
+    osv_mock.add("PyPI", "pkg", "1.0", _record("ADV", severity=severity))
+    body = await _scan(api)
+    [finding] = body["packages"][0]["findings"]
+    assert (finding["severity"], finding["cvss_vector"]) == ("critical", critical)
+    assert body["summary"]["findings_by_severity"]["critical"] == 1
+
+
+async def test_last_known_affected_range_gives_an_unknown_fix(
+    api: httpx.AsyncClient, osv_mock: OsvMock
+) -> None:
+    """The second scan reads the record from the cache."""
+    record = _record("ADV", {"fixed": "0.5"}, {"introduced": "0.8"})
+    record["affected"][0]["database_specific"] = {"last_known_affected_version_range": "<= 1.2.3"}
+    osv_mock.add("PyPI", "pkg", "1.0", record)
+    for _ in range(2):
+        [package] = (await _scan(api))["packages"]
+        [finding] = package["findings"]
+        assert (finding["fix_available"], finding["recommended_fix"]) == (None, None)
+        assert package["unresolved_findings"] == 1
+    assert osv_mock.fetched == ["ADV"]
 
 
 async def test_valid_and_invalid_withdrawn_in_one_scan(

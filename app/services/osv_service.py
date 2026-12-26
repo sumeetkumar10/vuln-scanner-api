@@ -13,7 +13,7 @@
 4. IDs whose details returned 404 or can't be read are reported as unavailable (kept, never
    dropped).
 5. Withdrawn advisories are removed from the per-dependency lists and reported apart. One with an
-   invalid ``withdrawn`` is kept, and also reported apart.
+   invalid ``withdrawn``, or one in the future, is kept, and also reported apart.
 
 Both OSV calls of one scan share a single ``Deadline`` (``OSV_TOTAL_TIMEOUT``). "The future" is
 what comes after one reading of the clock at the start.
@@ -88,7 +88,8 @@ class OsvService:
         if not queries:
             return OsvResult()
 
-        now = self._clock()  # one time for the whole scan, for the cache lookups and writes
+        # One time for the whole scan: for ``withdrawn``, the cache lookups and the cache writes.
+        now = self._clock()
         deadline = self._client.new_deadline()  # one budget for both OSV calls
         ids_per_query, latest, packages = _listed(
             dependencies, await self._client.query_batch(queries, deadline=deadline)
@@ -102,10 +103,10 @@ class OsvService:
 
         def keep(vuln_id: str, record: JsonObject) -> None:
             small = report_record(record, packages[vuln_id], shared)
-            if is_withdrawn(small):
+            if is_withdrawn(small, now):
                 withdrawn.append(vuln_id)
                 return
-            if read_withdrawn(small).invalid:
+            if read_withdrawn(small, now).invalid:
                 invalid_withdrawn.append(vuln_id)
             records[vuln_id] = small
 

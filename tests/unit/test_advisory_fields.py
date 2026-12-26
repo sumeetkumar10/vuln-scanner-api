@@ -1,6 +1,8 @@
 """Malformed advisory fields (F16): never a hidden finding, never "no fix" without proof."""
 
-from datetime import UTC, datetime
+import ast
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -10,7 +12,7 @@ from app.parsers.base import Ecosystem
 from app.repositories.vuln_cache_repository import _row
 from app.services.findings import candidate_from_record, candidate_unavailable, dedupe_by_alias
 from app.services.fixed_versions import FixInfo, extract
-from app.services.osv_record import report_record
+from app.services.osv_record import is_withdrawn, report_record
 
 PYPI = Ecosystem.PYPI
 NPM = Ecosystem.NPM
@@ -64,6 +66,44 @@ def test_anything_else_is_invalid_for_the_report_and_the_cache(value: Json) -> N
     assert read_withdrawn(record) == (None, True)
     assert read_withdrawn(report_record(record, set())) == (None, True)  # as the report sees it
     assert _row(record) is None  # not cached
+
+
+NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("at", "withdrawn"),
+    [
+        (NOW - timedelta(microseconds=1), True),
+        (NOW, True),
+        (NOW + timedelta(microseconds=1), False),
+        (datetime(2099, 1, 1, tzinfo=UTC), False),
+    ],
+    ids=["before", "exactly-now", "a-microsecond-later", "2099"],
+)
+def test_withdrawn_in_the_future_is_invalid(at: datetime, withdrawn: bool) -> None:
+    record: JsonObject = {"id": "X", "modified": MODIFIED, "withdrawn": at.isoformat()}
+    assert read_withdrawn(record, NOW) == (at if withdrawn else None, not withdrawn)
+    assert is_withdrawn(report_record(record, set()), NOW) is withdrawn
+    assert (_row(record, NOW) is not None) is withdrawn
+
+
+def test_without_a_time_the_future_starts_at_the_current_one() -> None:
+    assert read_withdrawn({"withdrawn": "2099-01-01T00:00:00Z"}) == (None, True)
+
+
+def test_the_app_always_passes_the_time_of_the_scan() -> None:
+    """Without it, the report and the cache could disagree. The default is only for tests."""
+    calls = 0
+    for path in (Path(__file__).resolve().parents[2] / "app").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "id", getattr(node.func, "attr", None))
+            if name in ("read_withdrawn", "is_withdrawn", "_row"):
+                calls += 1
+                assert len(node.args) == 2, f"{path}:{node.lineno}: {name}() without the time"
+    assert calls >= 5
 
 
 # ------------------------------------------------------------------ fix_available
@@ -195,6 +235,46 @@ def test_good_and_bad_range_in_one_entry(bad: Json) -> None:
 def test_newer_fix_next_to_last_affected_or_a_bad_event_in_one_range() -> None:
     for extra in ({"last_affected": "0.5"}, {"limit": "3.0"}, {"fixed": 3}, 7):
         assert _available(_record(_entry(_range(START, extra, {"fixed": "2.0"})))) is True
+
+
+LAST_KNOWN = "last_known_affected_version_range"
+
+
+@pytest.mark.parametrize("value", ["<= 1.2.3", "", "nope", None, 7, [], {}], ids=repr)
+@pytest.mark.parametrize(
+    "ranges",
+    [
+        (_range(START),),
+        (OLD_FIX,),
+        (_range(START, {"fixed": "0.5"}, {"introduced": "0.8"}),),
+        (OLD_FIX, _range({"introduced": "0.8"})),
+    ],
+    ids=["no-fix-listed", "older-fix", "reopened-range", "reopened-in-a-second-range"],
+)
+def test_last_known_affected_range_never_proves_no_fix(
+    ranges: tuple[Json, ...], value: Json
+) -> None:
+    entry = _entry(*ranges)
+    assert _available(_record(entry)) is False
+    bounded = entry | {"database_specific": {LAST_KNOWN: value, "source": "x"}}
+    assert _available(_record(bounded)) is None
+    assert _available(_record(_entry(OLD_FIX), bounded)) is None  # one entry is enough
+    assert _available(_record(_entry(NEW_FIX), bounded)) is True
+
+
+def test_newer_fix_next_to_a_last_known_affected_range_stays_true() -> None:
+    entry = _entry(NEW_FIX) | {"database_specific": {LAST_KNOWN: "<= 1.9"}}
+    assert _available(_record(entry)) is True
+
+
+@pytest.mark.parametrize("specific", [None, "x", [LAST_KNOWN], {}, {"source": "x"}], ids=repr)
+def test_other_database_fields_of_an_entry_do_not_matter(specific: Json) -> None:
+    assert _available(_record(_entry(OLD_FIX) | {"database_specific": specific})) is False
+
+
+def test_last_known_affected_range_of_another_package_does_not_matter() -> None:
+    other = _entry(OLD_FIX, name="other") | {"database_specific": {LAST_KNOWN: "<= 1.2.3"}}
+    assert _available(_record(_entry(OLD_FIX), other)) is False
 
 
 def test_npm_ranges() -> None:

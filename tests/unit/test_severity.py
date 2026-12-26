@@ -117,6 +117,55 @@ def test_several_matching_entries_take_the_highest() -> None:
     assert (result.severity, result.score) == (Severity.CRITICAL, Decimal("9.8"))
 
 
+V4_LOW = "CVSS:4.0/AV:P/AC:H/AT:P/PR:H/UI:A/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"
+V3_LOW = "CVSS:3.1/AV:P/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N"  # 1.6
+V3_CRITICAL = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"  # 9.8
+V2_LOW = "AV:L/AC:H/Au:M/C:N/I:N/A:P"
+V2_HIGH = "AV:N/AC:L/Au:N/C:C/I:C/A:C"
+V4_HIGH = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+
+
+def _both_places(vectors: list[tuple[str, str]]) -> list[SeverityResult]:
+    """The vectors at the top level of a record, and in its ``affected[]`` entry."""
+    severity: list[JsonObject] = [{"type": kind, "score": vector} for kind, vector in vectors]
+    in_entry = _record([])
+    in_entry["affected"][0]["severity"] = severity
+    return [score(record, PYPI, "pkg") for record in (_record(severity), in_entry)]
+
+
+@pytest.mark.parametrize(
+    ("kind", "low", "high"),
+    [
+        ("CVSS_V4", V4_LOW, V4_HIGH),
+        ("CVSS_V3", V3_LOW, V3_CRITICAL),
+        ("CVSS_V2", V2_LOW, V2_HIGH),
+    ],
+)
+def test_highest_vector_of_a_type_wins_in_any_order(kind: str, low: str, high: str) -> None:
+    for vectors in ([low, high], [high, low]):
+        for result in _both_places([(kind, vector) for vector in vectors]):
+            assert result.vector == high
+
+
+@pytest.mark.parametrize("broken", ["garbage", "", "CVSS:3.1/AV:N"])
+def test_broken_vector_does_not_stop_the_others(broken: str) -> None:
+    for vectors in (
+        [broken, V3_LOW, V3_CRITICAL],
+        [V3_LOW, broken, V3_CRITICAL],
+        [V3_CRITICAL, broken],
+        [broken, V3_CRITICAL],
+    ):
+        for result in _both_places([("CVSS_V3", vector) for vector in vectors]):
+            assert (result.score, result.vector) == (Decimal("9.8"), V3_CRITICAL)
+
+
+def test_lower_v4_score_still_wins_over_a_higher_v3_one() -> None:
+    v4, v3 = ("CVSS_V4", V4_LOW), ("CVSS_V3", V3_CRITICAL)
+    for vectors in ([v4, v3], [v3, v4], [v3, ("CVSS_V4", "garbage"), v4]):
+        for result in _both_places(vectors):
+            assert (result.severity, result.vector) == (Severity.LOW, V4_LOW)
+
+
 def test_malformed_vector_falls_through_to_next(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING):
         result = score(load_synthetic("SYNTH-BAD-VECTOR"), PYPI, "bad-v4")

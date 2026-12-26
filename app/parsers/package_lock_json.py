@@ -45,10 +45,13 @@ _WORKSPACES_INCOMPLETE = (
 
 
 def _name_from_path(path: str) -> str | None:
-    idx = path.rfind(_NODE_MODULES)
-    if idx == -1:
-        return None  # workspace folder such as "packages/app"
-    return path[idx + len(_NODE_MODULES) :] or None
+    _, found, name = f"/{path}".rpartition(f"/{_NODE_MODULES}")
+    return name if found and name else None  # none for a workspace folder such as "packages/app"
+
+
+def _is_installed(path: str) -> bool:
+    """Whether ``node_modules`` is a whole segment of the path, unlike in "my_node_modules/a"."""
+    return f"/{_NODE_MODULES}" in f"/{path}"
 
 
 def _is_link(entry: JsonObject) -> bool:
@@ -125,7 +128,7 @@ class PackageLockJsonParser:
             if _is_link(entry):
                 if (dep := self._link(path, entry, packages, matcher)) is not None:
                     dependencies.append(dep)
-            elif _NODE_MODULES in path:
+            elif _is_installed(path):
                 if (dep := self._installed(path, entry)) is not None:
                     dependencies.append(dep)
                     if dep.version is not None:

@@ -51,6 +51,30 @@ def test_unexpected_packaging_errors_become_parse_errors(
         default_registry.parse(b"a==1", filename="requirements.txt")
 
 
+@pytest.mark.parametrize("error", [RecursionError, ValueError])
+def test_unexpected_marker_errors_become_parse_errors(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    """packaging 26.3 raises a RecursionError for a nested marker, the installed one doesn't."""
+
+    def fail(_: str) -> None:
+        raise error("internal detail")
+
+    monkeypatch.setattr(requirements_txt, "Marker", fail)
+    with pytest.raises(ManifestParseError, match=r"^line 1: invalid requirement '\. ; a'") as info:
+        default_registry.parse(b". ; a", filename="requirements.txt")
+    assert "internal detail" not in str(info.value)
+
+
+@pytest.mark.parametrize("path", [".", "pkgs/foo", "pkgs/foo-1.0.tar.bz2"])
+@pytest.mark.parametrize("depth", [500, 1_000, 4_000])
+@pytest.mark.parametrize("balanced", [False, True], ids=["open-only", "balanced"])
+def test_nested_marker_after_a_path_is_a_parse_error(path: str, depth: int, balanced: bool) -> None:
+    marker = "(" * depth + ("os_name == 'a'" + ")" * depth if balanced else "")
+    with pytest.raises(ManifestParseError, match=r"^line 1: invalid requirement"):
+        default_registry.parse(f"{path} ;{marker}".encode(), filename="requirements.txt")
+
+
 class _FakeParser:
     """A future format: the checks live in the registry, so it gets them too."""
 

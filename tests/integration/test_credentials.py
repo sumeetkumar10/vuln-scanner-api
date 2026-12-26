@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.base import Base
+from app.db.models import ScanDependency
 from tests.integration.osv_mock import OsvMock
 from tests.secrets import (
     SCHEMES,
@@ -274,6 +275,36 @@ async def test_scheme_less_urls_in_error_details(
     resp = await _check(api, sessions, caplog, content, REQ, [secret])
     assert resp.status_code == 422
     assert "//***" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("line", "raw_spec"),
+    [
+        ("org/{0}@github.com/repo#egg=foo", "***@github.com/repo#egg=foo"),
+        ("org/{0}@a/{0}@github.com/repo#egg=foo", "***@github.com/repo#egg=foo"),
+        (
+            "org/{0}@github.com/repo ; python_version > '3'#egg=foo",
+            "***@github.com/repo ; python_version > '3'#egg=foo",
+        ),
+    ],
+    ids=["one-at", "two-ats", "marker"],
+)
+async def test_token_in_a_local_path_with_a_name(
+    api: httpx.AsyncClient,
+    osv_mock: OsvMock,
+    sessions: Sessions,
+    caplog: pytest.LogCaptureFixture,
+    line: str,
+    raw_spec: str,
+) -> None:
+    secret = Secret("path")
+    resp = await _check(api, sessions, caplog, line.format(secret.text) + "\n", REQ, [secret])
+    assert resp.status_code == 201, resp.text
+    [package] = resp.json()["packages"]
+    assert (package["name"], package["raw_spec"]) == ("foo", raw_spec)
+    async with sessions() as session:
+        [row] = (await session.execute(select(ScanDependency.name, ScanDependency.raw_spec))).all()
+    assert tuple(row) == ("foo", raw_spec)
 
 
 async def test_random_forms(

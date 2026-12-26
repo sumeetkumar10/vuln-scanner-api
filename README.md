@@ -237,6 +237,9 @@ anything is stored, returned or logged:
 - A `git` user without a password (`ssh://git@github.com/org/repo`), `#egg=` names and commit
   references (`@v1.0`, `#main`) are kept.
 - If it isn't clear where the user part ends, more is hidden, up to the whole rest of the text.
+- In a local path such as `org/TOKEN@host/repo#egg=a` in `requirements.txt`, everything before the last
+  `@` is hidden: `***@host/repo#egg=a`. Paths that start with a slash, `./` or `../`
+  or end in `.whl`, `.zip` or `.tar.gz` are kept as they are.
 - **Not covered:** a secret in the path of a URL (`https://host/TOKEN/a.whl`) or in place of a commit
   reference in a git URL (`git+https://host/a.git#TOKEN`), a token without a password after a single
   slash (`/TOKEN@host`, which looks like a path) or directly after a name and `@`

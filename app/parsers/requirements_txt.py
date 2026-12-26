@@ -19,6 +19,7 @@ from packaging.utils import canonicalize_name
 
 from app.core.errors import ManifestParseError
 from app.core.limits import ParseLimits
+from app.core.redact import HIDDEN
 from app.core.text import shorten
 from app.core.warnings import WarningList
 from app.parsers.base import Ecosystem, EntryCounter, ParsedDependency, ParsedManifest
@@ -101,16 +102,13 @@ def _pinned_version(specifiers: list[Specifier]) -> tuple[str | None, str | None
     return None, f"version range {joined}"
 
 
-def _is_url_or_path(text: str) -> bool:
-    """Whether a line that isn't a valid requirement is a URL or a local path.
+def _is_local_path(text: str) -> bool:
+    """Whether a line that isn't a valid requirement or known to ``_URL_OR_PATH_RE`` is a path.
 
-    For a path, pip looks for a leading dot, a separator or an archive name, and then whether it
+    pip looks for a leading dot, a separator or an archive name, and then whether it
     exists. Only the text is known here, so a line that could also be a typing error is no path.
     """
-    text = text.split("#", 1)[0]
-    if _URL_OR_PATH_RE.search(text):
-        return True
-    path, _, marker = text.partition(";")
+    path, _, marker = text.split("#", 1)[0].partition(";")
     path = _EXTRAS_AT_END_RE.sub("", path.strip()).rstrip()
     looks_like_path = (
         path.startswith(".") or "/" in path or "\\" in path or path.lower().endswith(_ARCHIVES)
@@ -120,9 +118,15 @@ def _is_url_or_path(text: str) -> bool:
     if marker.strip():
         try:
             Marker(marker)
-        except InvalidMarker:
+        except (InvalidMarker, RecursionError, ValueError):  # some versions raise the last two
             return False
     return True
+
+
+def _hide_before_at(text: str) -> str:
+    """Hide what is in front of the last "@", which can be a token: "org/TOKEN@host/repo"."""
+    before, _, after = text.rpartition("@")
+    return f"{HIDDEN}@{after}" if before else text
 
 
 class RequirementsTxtParser:
@@ -186,7 +190,8 @@ class RequirementsTxtParser:
         try:
             req = Requirement(text)
         except InvalidRequirement as exc:
-            if not _is_url_or_path(text):
+            is_known = _URL_OR_PATH_RE.search(text.split("#", 1)[0]) is not None
+            if not is_known and not _is_local_path(text):
                 raise ManifestParseError(
                     f"{source}: invalid requirement '{shorten(text)}': {shorten(str(exc))}"
                 ) from exc
@@ -194,7 +199,8 @@ class RequirementsTxtParser:
             if egg is None:
                 warnings.add("{}: skipped URL or path requirement without #egg= name", source)
                 return None
-            return self._unverifiable(egg["name"], text, "URL or local path requirement", source)
+            shown = text if is_known else _hide_before_at(text)
+            return self._unverifiable(egg["name"], shown, "URL or local path requirement", source)
         except (RecursionError, ValueError) as exc:  # not raised by the packaging we ship
             raise ManifestParseError(f"{source}: invalid requirement '{shorten(text)}'") from exc
 

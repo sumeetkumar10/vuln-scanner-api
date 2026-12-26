@@ -360,6 +360,9 @@ class ManifestParser(Protocol):
     or `\`) or an archive ending. pip also checks that the path exists, which isn't possible here. So the
     line stays a 422 if, without extras and marker, it has spaces, quotes, brackets, `://` or any of
     `<>=!~`, or if its marker is invalid: `foo>=1/2` is a typing error, not a folder.
+    A marker nested too deeply is a 422 with every version of `packaging`.
+  - With `#egg=`, `raw_spec` of a line that only this rule accepts has `***` for everything before the last
+    `@`. Lines that the URL and path pattern (`_URL_OR_PATH_RE`) already accepted keep their text.
   - Options (`pip_options.py`) follow pip's syntax: attached, separate or `=` values, unambiguous
     prefixes, quotes, several options per line. Each one gives a dependency or a warning, unless
     it is on the explicit `HARMLESS` list (`--index-url`, `--pre`, `--hash`, ...). Unknown,
@@ -1536,6 +1539,11 @@ exceptions; UTF-16 files with a BOM are decoded.
   The check still runs only on lines that aren't valid requirements, so none of those can be skipped.
 - "Contains a separator" alone, as in pip, would also have hidden typing errors such as `foo>=1/2`. The
   narrower rule keeps them a 422. A real folder with such a name is one too, as before.
+- `org/TOKEN@github.com/repo#egg=foo` was a 422 and would now be stored with the token. For lines that only
+  the new rule accepts, everything before the last `@` is hidden. That can hide more than a token, for
+  example in `pkgs/foo@v1#egg=foo`, but the package name stays.
+- packaging 26.3 raises a `RecursionError` for a marker with hundreds of `(`. The 26.4 in `uv.lock` doesn't,
+  but `pyproject.toml` allows both, so the parser handles it.
 - `TOKEN@github.com/org/repo` is a valid requirement for pip (`name@url`), so it isn't skipped. The token is
   shown as the package name (after 1.0.0, finding 10).
 - `my_node_modules/lodash`, a workspace, was reported as the public lodash, and what it declares wasn't

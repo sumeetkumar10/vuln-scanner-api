@@ -48,7 +48,7 @@ A milestone's detailed design is added to this file in that milestone's PR.
 |---|---|---|---|
 | 1 | v1.0.0 release | `CHANGELOG.md` (Keep a Changelog); a single version source (`pyproject.toml`) with a check that the tag matches it; a `v*` tag workflow that builds and pushes the image to GHCR with provenance and SBOM, signs it keyless with cosign, and creates a GitHub release from the changelog; least-privilege permissions per job | Merged (PR #13). 1.0.0rc1 was released on 2026-12-22; 1.0.0rc2 and 1.0.0 follow after milestone 3 |
 | 2 | Security CI | ruff `S` rules, hadolint, Trivy image scan (SARIF upload; fails only on fixable HIGH/CRITICAL), coverage gate just below current coverage, OpenSSF Scorecard (weekly + README badge), every action pinned by SHA, default `permissions: contents: read`, PR concurrency with cancel-in-progress. A separate weekly workflow scans our own dependencies (`uv export` → scan) and runs a live-OSV canary (known PyYAML and Django findings); PR CI stays network-free | Merged (PR #14; uv pin PR #16) |
-| 3 | Review round | Code and security review in a fresh session; `docs/THREAT_MODEL.md`; `SECURITY.md` pointing to GitHub private vulnerability reporting; each fix as its own PR (with a test, per the bug-fix rule); Hypothesis property tests for the parsers against hostile manifests | In progress. Merged: the fixes and the property tests (PRs #18–#35 and #37). Before 1.0.0rc2: F20 (accuracy of docs and config), reliable limits for two timing tests, `THREAT_MODEL.md` and `SECURITY.md`. After 1.0.0: F12 (scans left `pending`) and F19 (self-scan passes on an empty report) |
+| 3 | Review round | Code and security review in a fresh session; `docs/THREAT_MODEL.md`; `SECURITY.md` pointing to GitHub private vulnerability reporting; each fix as its own PR (with a test, per the bug-fix rule); Hypothesis property tests for the parsers against hostile manifests | Everything planned before 1.0.0rc2 is done: the fixes, the property tests, and the accuracy of docs and config (PRs #18–#35 and #37–#41), then [THREAT_MODEL.md](THREAT_MODEL.md) and [SECURITY.md](../SECURITY.md). After 1.0.0: F12 (scans left `pending`), F19 (self-scan passes on an empty report) and the token shown in `pkg@//TOKEN@host` |
 | 4 | Engine + CLI + Action | (a) Extract the scan engine from the API as a pure refactor: no behaviour change, existing tests pass unchanged. (b) Then a Typer CLI and a GitHub Action with `--fail-on <severity>` and SARIF output | Planned |
 | 5 | Range-verified `recommended_version` | Recommend a version only after checking it against every affected range of every finding for the package, not only the fixed events | Planned |
 | 6 | More lockfiles | `uv.lock` and `poetry.lock` parsers | Planned |
@@ -152,7 +152,9 @@ Error responses for a failed scan carry `scan_id`, so the client can GET it.
 ```
 vuln-scanner-api/
 ├── CLAUDE.md                      # working rules and commands
+├── SECURITY.md                    # how to report a vulnerability, scope (milestone 3)
 ├── docs/PLAN.md                   # this file
+├── docs/THREAT_MODEL.md           # threats, protections with proof, open risks (milestone 3)
 ├── app/
 │   ├── __init__.py                # __version__ from package metadata
 │   ├── main.py                    # app factory, lifespan (httpx client + DB engine), routers
@@ -1479,3 +1481,12 @@ exceptions; UTF-16 files with a BOM are decoded.
   it meanwhile, this one can put its slightly older copy back. The next scan sees the newer listed date
   and fetches it again.
 - Still trusted: a wrong record with a normal date, until OSV lists a newer one.
+
+**2026-12-26: milestone 3, threat model and security policy**
+- `docs/THREAT_MODEL.md` names a file or test for each protection. A risk without one is listed as open.
+- `SECURITY.md`: GitHub private reporting only, fixes for the latest release only, a first reply within 7
+  days and an assessment within 21, best effort. A documented risk is out of scope only if the report
+  shows nothing worse than what is documented.
+- Found while checking the claims, and only documented: `OSV_BASE_URL` accepts `http://` without a
+  warning, and in Compose the API's database role is a superuser.
+- `pkg@//TOKEN@host` is documented as not covered now and fixed after 1.0.0.

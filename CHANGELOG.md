@@ -9,6 +9,12 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
 
 ## [Unreleased]
 
+### Added
+
+- `docs/THREAT_MODEL.md` lists the threats, the protections with their proof, and the open risks.
+  `SECURITY.md` explains how to report a vulnerability privately. The README now also lists
+  `pkg@//TOKEN@host` as a form in which a token isn't hidden.
+
 ### Fixed
 
 - A comment line ending in a backslash in `requirements.txt` no longer hides the dependency on the

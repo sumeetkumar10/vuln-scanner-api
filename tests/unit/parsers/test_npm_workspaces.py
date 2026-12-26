@@ -1,7 +1,5 @@
 """WorkspaceMatcher: when unsure it must answer False, so the link is reported."""
 
-import time
-
 import pytest
 
 from app.parsers.npm_workspaces import (
@@ -10,6 +8,7 @@ from app.parsers.npm_workspaces import (
     MAX_WILDCARD_PATTERNS,
     WorkspaceMatcher,
 )
+from tests.cpu_limit import cpu_limit
 
 
 @pytest.mark.parametrize(
@@ -126,11 +125,10 @@ def test_step_budget_is_shared_and_then_nothing_matches() -> None:
     ],
 )
 def test_hostile_patterns_stay_fast(pattern: str, folder: str) -> None:
-    start = time.process_time()
-    matcher = WorkspaceMatcher([pattern] * 50)
-    # Different folders, so that remembering a result can't hide the cost.
-    assert not any(matcher.matches(f"{folder}{i}") for i in range(1_000))
-    assert time.process_time() - start < 0.5
+    with cpu_limit(0.5):
+        matcher = WorkspaceMatcher([pattern] * 50)
+        # Different folders, so that remembering a result can't hide the cost.
+        assert not any(matcher.matches(f"{folder}{i}") for i in range(1_000))
 
 
 def test_answer_for_a_folder_does_not_change_when_steps_run_out() -> None:

@@ -1,11 +1,11 @@
 import contextlib
-import time
 
 import pytest
 
 from app.core.errors import ManifestParseError
 from app.parsers.base import Ecosystem, PinStatus
 from app.parsers.requirements_txt import RequirementsTxtParser
+from tests.cpu_limit import cpu_limit
 from tests.unit.parsers.conftest import ManifestLoader
 
 parser = RequirementsTxtParser()
@@ -129,18 +129,15 @@ def test_comment_and_option_stripping(text: str, raw_spec: str, version: str | N
 def test_long_whitespace_run_in_comment_stripping_is_linear() -> None:
     # An include line only goes through comment stripping. Quadratic backtracking took
     # seconds of CPU time here; linear matching takes milliseconds.
-    start = time.process_time()
-    result = parser.parse('-r "a' + " " * 30_000 + 'b"')
-    assert time.process_time() - start < 0.5
+    with cpu_limit(0.5):
+        result = parser.parse('-r "a' + " " * 30_000 + 'b"')
     assert len(result.warnings) == 1
 
 
 def test_long_whitespace_run_in_option_stripping_is_linear() -> None:
     # A requirement line goes through comment stripping, then option stripping.
-    start = time.process_time()
-    with pytest.raises(ManifestParseError, match="line 1: invalid requirement"):
+    with cpu_limit(0.5), pytest.raises(ManifestParseError, match="line 1: invalid requirement"):
         parser.parse("a" + " " * 30_000 + "b")
-    assert time.process_time() - start < 0.5
 
 
 def test_url_fragment_hash_is_not_a_comment() -> None:
@@ -369,10 +366,8 @@ def test_harmless_options_give_no_warning(text: str) -> None:
     ],
 )
 def test_long_option_lines_are_linear(text: str) -> None:
-    start = time.process_time()
-    with contextlib.suppress(ManifestParseError):
+    with cpu_limit(0.5), contextlib.suppress(ManifestParseError):
         parser.parse(text)
-    assert time.process_time() - start < 0.5
 
 
 def test_invalid_line_raises_with_line_number() -> None:

@@ -7,10 +7,8 @@ can make the parser up to six times slower, so it is paused while the full-size 
 """
 
 import json
-import sys
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable
 
 import pytest
 
@@ -18,6 +16,7 @@ from app.core.config import Settings
 from app.core.errors import AppError, ManifestParseError, PayloadTooLargeError
 from app.parsers.base import ParsedManifest
 from app.parsers.registry import default_registry
+from tests.cpu_limit import cpu_limit
 
 UPLOAD = 2 * 1024 * 1024
 ENTRIES = 30_000
@@ -33,22 +32,6 @@ DEEP_FOLDER = "/".join(["d"] * 500)
 def _parse(content: str | bytes, filename: str = REQ) -> ParsedManifest:
     data = content if isinstance(content, bytes) else content.encode()
     return default_registry.parse(data, filename=filename)
-
-
-@contextmanager
-def _cpu_limit(seconds: float) -> Iterator[None]:
-    """Fail if the block needs more CPU time. Coverage, if it is running, is paused meanwhile."""
-    tracer = sys.gettrace()
-    if tracer is not None:
-        sys.settrace(None)
-    start = time.process_time()
-    try:
-        yield
-    finally:
-        elapsed = time.process_time() - start
-        if tracer is not None:
-            sys.settrace(tracer)
-    assert elapsed < seconds
 
 
 def _fill(unit: str, start: str = "") -> str:
@@ -216,7 +199,7 @@ def test_full_size_hostile_upload_is_refused_quickly(
 ) -> None:
     content = make().encode()
     assert 0.7 * UPLOAD < len(content) <= UPLOAD
-    with _cpu_limit(1.5), pytest.raises(error) as excinfo:
+    with cpu_limit(1.5), pytest.raises(error) as excinfo:
         _parse(content, filename)
     assert message in excinfo.value.detail
     assert len(excinfo.value.detail) < 300
@@ -225,47 +208,10 @@ def test_full_size_hostile_upload_is_refused_quickly(
 @pytest.mark.parametrize("line", ["\n", " \n", "#\n", " # a\n"], ids=repr)
 def test_full_size_file_without_requirements_is_fast(line: str) -> None:
     content = _fill(line)
-    with _cpu_limit(1.5):
+    with cpu_limit(1.5):
         result = _parse(content)
     assert result.dependencies == []
     assert result.warnings == [f"no dependencies found in this {REQ}, so nothing was checked"]
-
-
-@pytest.mark.parametrize(
-    ("limit", "error"),
-    [(60, None), (60, ValueError), (0, AssertionError)],
-    ids=["passes", "block-fails", "too-slow"],
-)
-def test_cpu_limit_always_starts_coverage_again(
-    limit: float, error: type[Exception] | None
-) -> None:
-    def tracer(*_: object) -> None:
-        pass
-
-    during: object = tracer
-    coverage = sys.gettrace()
-    sys.settrace(tracer)
-    try:
-        with pytest.raises(error) if error else nullcontext(), _cpu_limit(limit):
-            during = sys.gettrace()
-            if error is ValueError:
-                raise ValueError
-        after = sys.gettrace()
-    finally:
-        sys.settrace(coverage)
-    assert during is None
-    assert after is tracer
-
-
-def test_cpu_limit_does_nothing_to_tracing_without_coverage(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[object] = []
-    monkeypatch.setattr(sys, "gettrace", lambda: None)
-    monkeypatch.setattr(sys, "settrace", calls.append)
-    with _cpu_limit(60):
-        pass
-    assert calls == []
 
 
 def test_settings_have_the_documented_defaults() -> None:
@@ -359,7 +305,7 @@ def test_full_size_file_of_real_hashes_is_accepted() -> None:
     while len(text) + len(block) + 5 < UPLOAD:
         text += block.format(i)
         i += 1
-    with _cpu_limit(1.5):
+    with cpu_limit(1.5):
         result = _parse(text)
     assert len(result.dependencies) == i > 1_000
     assert result.warnings == []

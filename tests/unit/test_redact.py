@@ -2,8 +2,6 @@
 
 import json
 import random
-import sys
-import time
 
 import pytest
 
@@ -13,6 +11,7 @@ from app.core.text import shorten
 from app.core.warnings import WarningList
 from app.parsers import base, npm_resolved
 from app.parsers.registry import default_registry
+from tests.cpu_limit import cpu_limit
 from tests.secrets import SCHEMES, SLASHES, leaked, make_secret, random_url, urls_with_secret
 
 
@@ -424,12 +423,5 @@ SIZE = 2 * 1024 * 1024
 def test_two_megabytes_take_linear_time(unit: str, ends: tuple[str, str]) -> None:
     size = SIZE if ends == ("", "") else SIZE // 4
     text = ends[0] + unit * (size // len(unit)) + ends[1]
-    tracer = sys.gettrace()  # coverage, which can double the time of a loop over short words
-    sys.settrace(None)
-    try:
-        start = time.process_time()
+    with cpu_limit(3):
         redact_urls(text)
-        seconds = time.process_time() - start
-    finally:
-        sys.settrace(tracer)
-    assert seconds < 3

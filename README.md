@@ -43,7 +43,14 @@ container, and then starts the API on <http://localhost:8000>.
 > [.env.example](.env.example)) for anything else. Compose binds both ports to `127.0.0.1`.
 > If port 8000 is taken, set `API_PORT`.
 
+If the migration stops with `No 'script_location' key found`, the container's user has no permission to read
+your clone (umask 027 or 077). Run `chmod -R go+rX app alembic alembic.ini`, then start it again with `--build`.
+
+To run a published image instead of building one, see [Releases](#releases).
+
 ### Development without Docker for the app
+
+Requirements: [uv](https://docs.astral.sh/uv/), and Docker for PostgreSQL. Port 5432 must be free.
 
 ```bash
 uv sync
@@ -438,16 +445,30 @@ Container Registry and creates a [GitHub release](https://github.com/sumeetkumar
 with the notes from [CHANGELOG.md](CHANGELOG.md). The release workflow is
 [.github/workflows/release.yml](.github/workflows/release.yml).
 
+The image is for `linux/amd64` only. To run it with the Compose file of this repository instead of
+building it:
+
 ```bash
-docker pull ghcr.io/sumeetkumar10/vuln-scanner-api:<version>
+docker pull ghcr.io/sumeetkumar10/vuln-scanner-api:1.0.0
+docker tag ghcr.io/sumeetkumar10/vuln-scanner-api:1.0.0 vuln-scanner-api:local
+docker compose up --no-build
 ```
 
-Replace `<version>` with one from the
-[releases page](https://github.com/sumeetkumar10/vuln-scanner-api/releases), without the leading `v`.
+Without Compose, it needs a PostgreSQL 16 database in `DATABASE_URL`
+(`postgresql+asyncpg://user:password@host:5432/database`). Run the image once with the command
+`alembic upgrade head`, then without a command to start the API on port 8000.
+
+| Tag | Points to |
+|---|---|
+| `1.0.0` | Exactly this release; it never moves |
+| `1.0`, `1` | The newest 1.0.x and the newest 1.x release |
+| `latest` | The newest stable release, never a release candidate |
+
+Use an exact version or a digest, so that an update never comes as a surprise.
 
 Each image is signed keyless with [cosign](https://docs.sigstore.dev/) (the signing identity
 is the release workflow itself), and carries a BuildKit SLSA provenance attestation and an
-SPDX SBOM. Verify by digest (the digest is in the release notes):
+SPDX SBOM. Verify by digest (the digest is in the release notes) with cosign v3:
 
 ```bash
 IMAGE=ghcr.io/sumeetkumar10/vuln-scanner-api@sha256:<digest>
@@ -457,6 +478,19 @@ cosign verify "$IMAGE" \
 docker buildx imagetools inspect "$IMAGE" --format '{{ json .Provenance.SLSA }}'
 docker buildx imagetools inspect "$IMAGE" --format '{{ json .SBOM.SPDX }}'
 ```
+
+This `cosign verify` accepts any `v*` tag. It proves **who** signed the image (this repository's release
+workflow), not **which version** it is: an older release passes too. To check one exact version, give the
+full identity with its tag:
+
+```bash
+VERSION=1.0.0
+cosign verify "$IMAGE" \
+  --certificate-identity "https://github.com/sumeetkumar10/vuln-scanner-api/.github/workflows/release.yml@refs/tags/v$VERSION" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+It fails if the image was signed for another version.
 
 The version lives only in `pyproject.toml`; CI fails if `CHANGELOG.md` or `uv.lock`
 disagree with it, and the release workflow refuses a tag that isn't `v` + that version.
@@ -486,6 +520,10 @@ disagree with it, and the release workflow refuses a tag that isn't `v` + that v
   - Another advisory for the package can affect `recommended_version`.
   - Findings without a confirmed fix are counted in `unresolved_findings`, not hidden.
   - Scan again after upgrading.
+- **A version that is already fixed can still get a finding.** Some advisories in OSV have a range that
+  starts but never ends, so every later version counts as affected. For example, `xlsx` 0.20.3 gets
+  GHSA-4r6h-8v6p-xvw6 and GHSA-5pgg-2g8v-p4x9, although they were fixed in 0.19.3 and 0.20.2. The finding is
+  kept, because dropping it could hide a real one, and `fix_available` is `null`. Open its `url` to check.
 - **Ecosystems:** PyPI and npm only. `package-lock.json` v1 is rejected; regenerate it with
   npm 7 or newer. Transitive dependencies are only seen through lockfiles.
 - **npm workspaces** are recognised by plain paths, `*`, `?`, `**` and `!` in `workspaces`. With

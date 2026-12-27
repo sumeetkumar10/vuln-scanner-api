@@ -26,8 +26,14 @@ you want to be.
 
 ## Supported versions
 
-Only the [latest release](https://github.com/sumeetkumar10/vuln-scanner-api/releases) gets fixes. Until
-1.0.0 is out, that is the latest release candidate.
+Only the [latest release](https://github.com/sumeetkumar10/vuln-scanner-api/releases) gets fixes, as a
+new version.
+
+| Version | Supported |
+|---|---|
+| Latest release, 1.0.0 or newer | Yes |
+| Older releases | No, please upgrade |
+| Release candidates (`1.0.0rc1`, `1.0.0rc2`) | No, please upgrade |
 
 ## Scope
 

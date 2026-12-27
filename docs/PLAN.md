@@ -46,9 +46,9 @@ A milestone's detailed design is added to this file in that milestone's PR.
 
 | # | Milestone | Scope | Status |
 |---|---|---|---|
-| 1 | v1.0.0 release | `CHANGELOG.md` (Keep a Changelog); a single version source (`pyproject.toml`) with a check that the tag matches it; a `v*` tag workflow that builds and pushes the image to GHCR with provenance and SBOM, signs it keyless with cosign, and creates a GitHub release from the changelog; least-privilege permissions per job | Merged (PR #13). 1.0.0rc1 was released on 2026-12-22; 1.0.0rc2 and 1.0.0 follow after milestone 3 |
+| 1 | v1.0.0 release | `CHANGELOG.md` (Keep a Changelog); a single version source (`pyproject.toml`) with a check that the tag matches it; a `v*` tag workflow that builds and pushes the image to GHCR with provenance and SBOM, signs it keyless with cosign, and creates a GitHub release from the changelog; least-privilege permissions per job | Merged (PR #13). 1.0.0rc1 was released on 2026-12-22 and 1.0.0rc2 on 2026-12-26, both verified. 1.0.0 is prepared: it is tagged once its release PR is merged |
 | 2 | Security CI | ruff `S` rules, hadolint, Trivy image scan (SARIF upload; fails only on fixable HIGH/CRITICAL), coverage gate just below current coverage, OpenSSF Scorecard (weekly + README badge), every action pinned by SHA, default `permissions: contents: read`, PR concurrency with cancel-in-progress. A separate weekly workflow scans our own dependencies (`uv export` → scan) and runs a live-OSV canary (known PyYAML and Django findings); PR CI stays network-free | Merged (PR #14; uv pin PR #16) |
-| 3 | Review round | Code and security review in a fresh session; `docs/THREAT_MODEL.md`; `SECURITY.md` pointing to GitHub private vulnerability reporting; each fix as its own PR (with a test, per the bug-fix rule); Hypothesis property tests for the parsers against hostile manifests | Everything planned before 1.0.0rc2 is done: the fixes, the property tests, and the accuracy of docs and config (PRs #18–#35 and #37–#41), then [THREAT_MODEL.md](THREAT_MODEL.md) and [SECURITY.md](../SECURITY.md). Then the fixes of a last review (PRs #43 and #44). What waits is in the list below |
+| 3 | Review round | Code and security review in a fresh session; `docs/THREAT_MODEL.md`; `SECURITY.md` pointing to GitHub private vulnerability reporting; each fix as its own PR (with a test, per the bug-fix rule); Hypothesis property tests for the parsers against hostile manifests | Done, and released in 1.0.0rc2: the fixes, the property tests, and the accuracy of docs and config (PRs #18–#35 and #37–#41), then [THREAT_MODEL.md](THREAT_MODEL.md) and [SECURITY.md](../SECURITY.md) (PR #42), then the fixes of a last review (PRs #43 and #44). What was left for later is in the list below |
 | 4 | Engine + CLI + Action | (a) Extract the scan engine from the API as a pure refactor: no behaviour change, existing tests pass unchanged. (b) Then a Typer CLI and a GitHub Action with `--fail-on <severity>` and SARIF output | Planned |
 | 5 | Range-verified `recommended_version` | Recommend a version only after checking it against every affected range of every finding for the package, not only the fixed events | Planned |
 | 6 | More lockfiles | `uv.lock` and `poetry.lock` parsers | Planned |
@@ -67,6 +67,8 @@ A milestone's detailed design is added to this file in that milestone's PR.
   - 10: `TOKEN@host/path` without a scheme shows the token. So do the local paths `./TOKEN@host/repo#egg=a`
     and `org/TOKEN@host/a.zip#egg=a` in `requirements.txt`.
   - 12: a `Retry-After` header with a character such as `²` gives a 500.
+- A Git URL in `package.json`, such as `git+https://…`, gets the cut-off label "non-registry source (git+)".
+  `package-lock.json` shows the whole scheme.
 - A warning if `OSV_BASE_URL` is `http://`.
 - A separate database role with fewer rights for the API.
 
@@ -946,12 +948,12 @@ full security CI. The other two come after milestone 3.
    `latest` doesn't move), keyless signing, the workflow's own `cosign verify` and
    attestation checks, and a GitHub release marked as a pre-release. Then make the GHCR
    package public and verify the image from outside CI with the README commands.
-2. **Release 1.0.0rc2**, after the fixes of milestone 3. They changed how the image is built, signed
+2. **Release 1.0.0rc2** (released 2026-12-26), after the fixes of milestone 3. They changed how the image is built, signed
    and tagged (F13, F14), which the dry run can't test. Version `1.0.0rc2`, a section of its own above
    `[1.0.0rc1]`, tag `v1.0.0rc2`, and the same checks as for rc1.
-3. **Release 1.0.0.** Version `1.0.0`; a `[1.0.0] - <date>` section above the candidates'
-   listing everything since the last final release (all of v1) plus anything fixed after the
-   last candidate; the candidates' sections stay as released. Tag `v1.0.0`: tags `1.0.0`, `1.0`, `1`,
+3. **Release 1.0.0.** Version `1.0.0`; a `[1.0.0] - <date>` section above the candidates',
+   written for someone new to the project: what v1 does, its limits and its security features. It links to
+   the candidates' sections, which stay as released, instead of repeating them. Tag `v1.0.0`: tags `1.0.0`, `1.0`, `1`,
    `latest`.
 If a candidate's run fails, see "If a release fails" above; a fix needs a new candidate (`1.0.0rc3`).
 
@@ -1563,3 +1565,18 @@ exceptions; UTF-16 files with a BOM are decoded.
   shown as the package name (after 1.0.0, finding 10).
 - `my_node_modules/lodash`, a workspace, was reported as the public lodash, and what it declares wasn't
   checked. `@my_node_modules/lodash` lost its scope. Both compared text instead of path segments.
+
+**2026-12-26: 1.0.0rc2 released and verified**
+- Tagged on `8766fdf`; every job of the release workflow passed, including signing, then tagging (F14). The
+  digest is `sha256:f354e4f2fe8b13f0382b38efb87783ae2cac328eb8e78257f849a229bc19abfe`.
+- Verified from outside CI, with the public image: the signature, whose certificate names the tag `v1.0.0rc2`; the
+  provenance, which names that commit; the SBOM (131 packages); the migrations; and scans with the real OSV.
+- Only the tag `1.0.0rc2` was added. `latest` doesn't exist yet; 1.0.0 creates it.
+- No code fix was needed, so there is no 1.0.0rc3. Documented with 1.0.0 instead: the cut-off label
+  `(git+)` (in the list after 1.0.0), and findings for fixed versions when an OSV range has no end (README,
+  Limitations; `xlsx` 0.20.3).
+
+**2026-12-27: 1.0.0 prepared**
+- Only the version, the changelog and docs change after 1.0.0rc2.
+- The `[1.0.0]` section describes v1 instead of listing changes (review decision).
+- The README's `cosign verify` accepts any `v*` tag, so it now also shows how to check one exact version.

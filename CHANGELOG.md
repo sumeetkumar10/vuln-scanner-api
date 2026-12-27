@@ -9,6 +9,55 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-27
+
+The first stable release: a REST API that checks the dependencies of Python and npm projects for known
+vulnerabilities. To start it, see the [quick start](https://github.com/sumeetkumar10/vuln-scanner-api#quick-start).
+
+### What it does
+
+- Scans an uploaded `requirements.txt`, `package.json` or `package-lock.json` (v2/v3) against
+  [OSV.dev](https://osv.dev), and returns a report for each package. Scans are stored in PostgreSQL, and
+  a saved report doesn't change when an advisory does.
+- Rates each finding from its CVSS vector (v4, v3 or v2) or the advisory's own label, and suggests a
+  version to upgrade to. An issue published by several databases counts once.
+- Says what it doesn't know. A dependency without an exact version is listed as unverifiable, with the
+  reason. A finding without details has severity `unknown`, and `fix_available` is `null` if the
+  advisory doesn't show whether there is a fix.
+- Runs with Docker Compose. The container image is for `linux/amd64`.
+
+### Limits
+
+- **No authentication or rate limiting:** don't expose the API to the internet as it is.
+- PyPI and npm only. Indirect dependencies are found only if the uploaded file lists them,
+  as `package-lock.json` does.
+- A suggested version can still be affected by another advisory or range, so scan again after upgrading.
+- A version that is already fixed can still get a finding, if the advisory doesn't say where the affected
+  range ends.
+- Private packages are checked as the public package of the same name, and pinned names and versions are
+  sent to OSV.dev.
+- A scan runs inside the request. If the server stops meanwhile, the scan can stay `pending`.
+
+The README has the [full list](https://github.com/sumeetkumar10/vuln-scanner-api#limitations).
+
+### Security
+
+- Uploads, parsing, OSV responses and the size of a report are limited, so that one small request can't
+  block the API.
+- Credentials in uploaded URLs are replaced with `***` before anything is stored, returned or logged. A
+  [few forms](https://github.com/sumeetkumar10/vuln-scanner-api#credentials-in-urls) aren't covered yet.
+- The container runs as an unprivileged user. In Compose it also has a read-only filesystem and no Linux
+  capabilities.
+- Release images are signed with cosign and have SLSA provenance and an SBOM. See
+  [how to verify one](https://github.com/sumeetkumar10/vuln-scanner-api#releases).
+- The [threat model](https://github.com/sumeetkumar10/vuln-scanner-api/blob/main/docs/THREAT_MODEL.md) lists the
+  protections and the open risks. Report a vulnerability as described in the
+  [security policy](https://github.com/sumeetkumar10/vuln-scanner-api/blob/main/SECURITY.md).
+
+The application code is the same as in 1.0.0rc2. For the changes during the candidates, see
+[1.0.0rc2](https://github.com/sumeetkumar10/vuln-scanner-api/blob/main/CHANGELOG.md#100rc2---2026-12-26) and
+[1.0.0rc1](https://github.com/sumeetkumar10/vuln-scanner-api/blob/main/CHANGELOG.md#100rc1---2026-12-22).
+
 ## [1.0.0rc2] - 2026-12-26
 
 ### Added
@@ -184,6 +233,7 @@ exactly `v` + the version in `pyproject.toml` (a pre-release is tagged like `v1.
   verified SHA-256 checksum.
 - Production code no longer relies on `assert` for invariants (stripped by `python -O`).
 
-[Unreleased]: https://github.com/sumeetkumar10/vuln-scanner-api/compare/v1.0.0rc2...HEAD
+[Unreleased]: https://github.com/sumeetkumar10/vuln-scanner-api/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/sumeetkumar10/vuln-scanner-api/compare/v1.0.0rc2...v1.0.0
 [1.0.0rc2]: https://github.com/sumeetkumar10/vuln-scanner-api/compare/v1.0.0rc1...v1.0.0rc2
 [1.0.0rc1]: https://github.com/sumeetkumar10/vuln-scanner-api/releases/tag/v1.0.0rc1

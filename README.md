@@ -43,7 +43,14 @@ container, and then starts the API on <http://localhost:8000>.
 > [.env.example](.env.example)) for anything else. Compose binds both ports to `127.0.0.1`.
 > If port 8000 is taken, set `API_PORT`.
 
+If the migration stops with `No 'script_location' key found`, the container's user has no permission to read
+your clone (umask 027 or 077). Run `chmod -R go+rX app alembic alembic.ini`, then start it again with `--build`.
+
+To run a published image instead of building one, see [Releases](#releases).
+
 ### Development without Docker for the app
+
+Requirements: [uv](https://docs.astral.sh/uv/), and Docker for PostgreSQL. Port 5432 must be free.
 
 ```bash
 uv sync
@@ -438,12 +445,26 @@ Container Registry and creates a [GitHub release](https://github.com/sumeetkumar
 with the notes from [CHANGELOG.md](CHANGELOG.md). The release workflow is
 [.github/workflows/release.yml](.github/workflows/release.yml).
 
+The image is for `linux/amd64` only. To run it with the Compose file of this repository instead of
+building it:
+
 ```bash
-docker pull ghcr.io/sumeetkumar10/vuln-scanner-api:<version>
+docker pull ghcr.io/sumeetkumar10/vuln-scanner-api:1.0.0
+docker tag ghcr.io/sumeetkumar10/vuln-scanner-api:1.0.0 vuln-scanner-api:local
+docker compose up --no-build
 ```
 
-Replace `<version>` with one from the
-[releases page](https://github.com/sumeetkumar10/vuln-scanner-api/releases), without the leading `v`.
+Without Compose, it needs a PostgreSQL 16 database in `DATABASE_URL`
+(`postgresql+asyncpg://user:password@host:5432/database`). Run the image once with the command
+`alembic upgrade head`, then without a command to start the API on port 8000.
+
+| Tag | Points to |
+|---|---|
+| `1.0.0` | Exactly this release; it never moves |
+| `1.0`, `1` | The newest 1.0.x and the newest 1.x release |
+| `latest` | The newest stable release, never a release candidate |
+
+Use an exact version or a digest, so that an update never comes as a surprise.
 
 Each image is signed keyless with [cosign](https://docs.sigstore.dev/) (the signing identity
 is the release workflow itself), and carries a BuildKit SLSA provenance attestation and an

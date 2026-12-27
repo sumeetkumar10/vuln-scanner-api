@@ -69,6 +69,8 @@ A milestone's detailed design is added to this file in that milestone's PR.
   - 12: a `Retry-After` header with a character such as `²` gives a 500.
 - A Git URL in `package.json`, such as `git+https://…`, gets the cut-off label "non-registry source (git+)".
   `package-lock.json` shows the whole scheme.
+- An image built from a clone made with umask 027 or 077 can't start: `COPY` in the Dockerfile keeps the
+  file modes, so uid 10001 can't read the code. The README has a workaround. Published images aren't affected.
 - A warning if `OSV_BASE_URL` is `http://`.
 - A separate database role with fewer rights for the API.
 
@@ -1580,3 +1582,5 @@ exceptions; UTF-16 files with a BOM are decoded.
 - Only the version, the changelog and docs change after 1.0.0rc2.
 - The `[1.0.0]` section describes v1 instead of listing changes (review decision).
 - The README's `cosign verify` accepts any `v*` tag, so it now also shows how to check one exact version.
+- The README also explains how to run a published image, its platform and its tags. These commands were tested
+  with the 1.0.0rc2 image.
